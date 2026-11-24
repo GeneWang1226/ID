@@ -22,10 +22,13 @@ Requirements: Linux, Rust 1.89+, GNU Make, and `keepassxc-cli`.
 make build
 make settings
 make new id=example
+make init id=example
 make ai id=example
 ```
 
-Use `make settings` to choose 中文 or English before creating identities. `make new` asks for an independent master password and creates a first-level `ID` group with localized profile, contact, account, email, and event groups in `identities/example.kdbx`. The profile is prefilled with reusable dimensions such as name, birthday, education, work, address, vehicle, and health. `make ai` follows the same language choice.
+Use `make settings` to choose 中文 or English. The choice controls the local TUI, prompts, menus, AI replies, and presets. `make new` asks for an independent master password and creates a first-level `ID` group with localized profile, contact, account, email, and event groups in `identities/example.kdbx`. The profile is prefilled with reusable dimensions such as name, birthday, education, work, address, vehicle, and health.
+
+For an existing vault, `make init id=example` fills missing `ID` groups and profile presets. It follows the configured language; use `lang=en`, `lang=zh-CN`, or `lang=select` to override it. Existing values, passwords, attachments, protected fields, and UUIDs are preserved.
 
 Common commands:
 

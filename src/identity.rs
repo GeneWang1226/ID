@@ -40,7 +40,9 @@ pub fn select(project: &Project, name: Option<&str>) -> Result<String> {
     } else {
         let names = names(project)?;
         ensure!(!names.is_empty(), "尚未创建身份");
-        names[ui::choose("选择身份", &names)?.ok_or_else(|| anyhow::anyhow!("已取消"))?].clone()
+        names[ui::choose(ui::text("选择身份", "Select identity"), &names)?
+            .ok_or_else(|| anyhow::anyhow!("已取消"))?]
+        .clone()
     };
     valid_name(&name)?;
     vault(project, &name)?;

@@ -199,9 +199,12 @@ pub fn call(
                 ensure!(args.len() <= 16384, "AI 工具参数过长");
                 let diagnostic = call["function"]["name"] == "doctor";
                 notify(if diagnostic {
-                    "AI › 正在检查身份目录…"
+                    ui::text(
+                        "AI › 正在检查身份目录…",
+                        "AI › Checking identity directory…",
+                    )
                 } else {
-                    "AI › 正在查询身份管理…"
+                    ui::text("AI › 正在查询身份管理…", "AI › Querying identity manager…")
                 })?;
                 let result = serde_json::from_str(args)
                     .map_err(anyhow::Error::from)
@@ -223,7 +226,10 @@ pub fn call(
                 };
                 messages.push(json!({"role":"tool","tool_call_id":id,"content":data.to_string()}));
             }
-            notify("AI › 正在整理查询结果…")?;
+            notify(ui::text(
+                "AI › 正在整理查询结果…",
+                "AI › Summarizing query results…",
+            ))?;
             continue;
         }
         let content = message["content"].as_str().context("AI 未返回文本")?;
@@ -612,12 +618,29 @@ fn add_account(
         "已有同名账号，未覆盖；请使用 make manage id={} type=account 查看或管理。",
         shell_quote(identity)
     );
-    let username = ui::input("登录名 / 邮箱 / 手机号: ")?;
-    ensure!(!username.trim().is_empty(), "账号为空，未保存。");
-    let note = ui::input("备注（可空）: ")?;
+    let username = ui::input(ui::text(
+        "登录名 / 邮箱 / 手机号: ",
+        "Username / email / phone: ",
+    ))?;
+    ensure!(
+        !username.trim().is_empty(),
+        ui::text("账号为空，未保存。", "Account is empty; nothing was saved.")
+    );
+    let note = ui::input(ui::text("备注（可空）: ", "Note (optional): "))?;
     store.create_account(title, username.trim(), &note)?;
-    println!("已保存账号 {}。", ui::clean(title));
-    if ui::choose("账号密码", &["录入密码".into(), "暂不设置".into()])? == Some(0) {
+    println!(
+        "{} {}.",
+        ui::text("已保存账号", "Saved account"),
+        ui::clean(title)
+    );
+    if ui::choose(
+        ui::text("账号密码", "Account password"),
+        &[
+            ui::text("录入密码", "Set password").into(),
+            ui::text("暂不设置", "Leave empty").into(),
+        ],
+    )? == Some(0)
+    {
         store::write_password(
             project,
             identity,
@@ -696,21 +719,31 @@ pub fn chat(
     let mut store = Store::open(project, identity, session)?;
     let _terminal = ui::Terminal::new(true)?;
     let mut view = ChatView::new(identity);
-    view.form("打开 AI 助手")?;
+    view.form(ui::text("打开 AI 助手", "Open AI assistant"))?;
     if let Ok(vault) = crate::identity::vault(project, identity) {
         session.unlock(&vault, false)?;
     }
     let clipboard = crate::clipboard::check(project, false)?;
     if !matches!(clipboard.as_str(), "native" | "supported") {
-        view.notice("剪贴板未验证 · make clipboard-check 可重测");
+        view.notice(ui::text(
+            "剪贴板未验证 · make clipboard-check 可重测",
+            "Clipboard unverified · run make clipboard-check to retest",
+        ));
     }
     let report = crate::doctor::scan(project, Some(identity))?;
     if !report.is_clean() {
         view.push(
-            format!(
-                "目录有 {} 项异常；/doctor 检查，/repair 归档。",
-                report.issue_count()
-            ),
+            if ui::english() {
+                format!(
+                    "{} directory issue(s); /doctor checks and /repair archives them.",
+                    report.issue_count()
+                )
+            } else {
+                format!(
+                    "目录有 {} 项异常；/doctor 检查，/repair 归档。",
+                    report.issue_count()
+                )
+            },
             "33",
         );
     }
@@ -728,12 +761,12 @@ pub fn chat(
         }
         if text == "/lock" {
             session.lock();
-            view.push("密码库已锁定。", "2");
+            view.push(ui::text("密码库已锁定。", "Vault locked."), "2");
             continue;
         }
         if matches!(text.as_str(), "/doctor" | "/repair") {
             if text == "/repair" {
-                view.form("目录维护")?;
+                view.form(ui::text("目录维护", "Directory maintenance"))?;
                 if let Err(error) = crate::doctor::run(project, Some(identity), true) {
                     view.push(error.to_string(), "33");
                 }
@@ -747,9 +780,12 @@ pub fn chat(
             continue;
         }
         session.unlock(&crate::identity::vault(project, identity)?, false)?;
-        view.push(format!("你 › {text}"), "36");
+        view.push(
+            format!("{} › {text}", if ui::english() { "You" } else { "你" }),
+            "36",
+        );
         let (draft, reasoning, queried) = 'request: loop {
-            view.status("AI › 正在整理…")?;
+            view.status(ui::text("AI › 正在整理…", "AI › Organizing…"))?;
             match call(
                 project,
                 identity,
@@ -766,20 +802,21 @@ pub fn chat(
             }
             loop {
                 match view.choose(
-                    "AI 调用失败，输入已保留",
+                    ui::text("AI 调用失败，输入已保留", "AI call failed; input was kept"),
                     &[
-                        "重试本次请求".into(),
-                        "修改 AI 设置".into(),
-                        "继续输入".into(),
-                        "退出".into(),
+                        ui::text("重试本次请求", "Retry request").into(),
+                        ui::text("修改 AI 设置", "Edit AI settings").into(),
+                        ui::text("继续输入", "Continue typing").into(),
+                        ui::text("退出", "Quit").into(),
                     ],
                 )? {
                     Some(0) => continue 'request,
                     Some(1) => {
-                        view.form("AI 设置")?;
+                        view.form(ui::text("AI 设置", "AI settings"))?;
                         if let Err(error) = config::settings(project) {
                             view.push(error.to_string(), "31");
                         }
+                        view.refresh_language();
                     }
                     Some(2) => continue 'chat,
                     _ => return Ok(()),
@@ -797,7 +834,15 @@ pub fn chat(
         );
         let mut details = serde_json::to_string_pretty(&draft)?;
         if let Some(reasoning) = reasoning {
-            details = format!("思考\n{reasoning}\n\n模型输出\n{details}");
+            details = format!(
+                "{}\n{reasoning}\n\n{}\n{details}",
+                if ui::english() { "Reasoning" } else { "思考" },
+                if ui::english() {
+                    "Model output"
+                } else {
+                    "模型输出"
+                }
+            );
         }
         view.details(details);
         let items = rows(&draft, "items", &["category", "key", "value"]);
@@ -805,7 +850,8 @@ pub fn chat(
         for item in &items {
             view.push(
                 format!(
-                    "草稿：{} / {} = {}",
+                    "{}: {} / {} = {}",
+                    if ui::english() { "Draft" } else { "草稿" },
                     item["category"].as_str().unwrap(),
                     item["key"].as_str().unwrap(),
                     item["value"].as_str().unwrap()
@@ -814,7 +860,14 @@ pub fn chat(
             );
         }
         for event in &events {
-            view.push(format!("事件：{}", event["title"].as_str().unwrap()), "");
+            view.push(
+                format!(
+                    "{}: {}",
+                    if ui::english() { "Event" } else { "事件" },
+                    event["title"].as_str().unwrap()
+                ),
+                "",
+            );
         }
         let mut secrets = rows(&draft, "secrets", &["title"]);
         if secrets.is_empty()
@@ -828,37 +881,67 @@ pub fn chat(
         let mut choices = Vec::new();
         let mut actions = Vec::new();
         if !items.is_empty() || !events.is_empty() {
-            choices.push("确认写入资料库".into());
+            choices.push(ui::text("确认写入资料库", "Write to local vault").into());
             actions.push(("write", String::new(), String::new()));
         }
         if rows(&draft, "actions", &["action"]).iter().any(|action| {
             action["action"] == "directory-repair"
                 && action.get("identity").is_none_or(|v| v == identity)
         }) {
-            choices.push("检查并归档异常副本（保留正式库）".into());
+            choices.push(
+                ui::text(
+                    "检查并归档异常副本（保留正式库）",
+                    "Check and archive anomalies (keep the active vault)",
+                )
+                .into(),
+            );
             actions.push(("directory-repair", String::new(), String::new()));
         }
         for title in account_actions(&draft, identity, &text) {
             view.push(
                 format!(
-                    "本地操作：make item id={} cat=account key={}",
+                    "{}: make item id={} cat=account key={}",
+                    if ui::english() {
+                        "Local action"
+                    } else {
+                        "本地操作"
+                    },
                     shell_quote(identity),
                     shell_quote(&title)
                 ),
                 "33",
             );
-            choices.push(format!("填写账号 {}", ui::clean(&title)));
+            choices.push(format!(
+                "{} {}",
+                if ui::english() {
+                    "Fill account"
+                } else {
+                    "填写账号"
+                },
+                ui::clean(&title)
+            ));
             actions.push(("account-add", title, String::new()));
         }
         for title in attachment_actions(&draft, identity) {
             view.push(
-                format!(
-                    "本地操作：为 {} 导入附件（文件内容不发送给 AI）",
-                    ui::clean(&title)
-                ),
+                if ui::english() {
+                    format!(
+                        "Local action: import attachment for {} (file content is not sent to AI)",
+                        ui::clean(&title)
+                    )
+                } else {
+                    format!(
+                        "本地操作：为 {} 导入附件（文件内容不发送给 AI）",
+                        ui::clean(&title)
+                    )
+                },
                 "33",
             );
-            choices.push(format!("为 {} 导入附件", ui::clean(&title)));
+            choices.push(if ui::english() {
+                format!("Import attachment for {}", ui::clean(&title))
+            } else {
+                format!("为 {} 导入附件", ui::clean(&title))
+            });
             actions.push(("attachment-add", title, String::new()));
         }
         for secret in &secrets {

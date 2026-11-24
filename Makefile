@@ -64,10 +64,13 @@ endif
 ifneq ($(origin detail),undefined)
 export ID_EVENT_DETAIL = $(value detail)
 endif
+ifneq ($(origin lang),undefined)
+export ID_LANGUAGE = $(value lang)
+endif
 manage: export ID_LIST_TYPE = $(if $(value type),$(value type),all)
 manage: export ID_LIST_CATEGORY = $(value cat)
 
-.PHONY: help build test check settings clipboard-check new remove passwd pass pass-set manage grant use grants revoke tag item event ai status backup organize doctor
+.PHONY: help build test check settings clipboard-check new init remove passwd pass pass-set manage grant use grants revoke tag item event ai status backup organize doctor
 
 help:
 	@awk 'BEGIN {FS = ":.*## "; print "使用：make <命令> [id=身份]"} /^##@ / {printf "\n%s\n", substr($$0, 5)} /^[a-z-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' Makefile
@@ -97,6 +100,9 @@ settings: $(BIN) ## 方向键修改语言、AI、API key 和全局明文权限
 
 new: $(BIN) ## 新建独立身份密码库（id=gene）
 	@$(BIN) new
+
+init: $(BIN) ## 初始化或切换已有 KDBX 的 ID 预设语言；lang=current/select/zh-CN/en
+	@$(BIN) init
 
 remove: $(BIN) ## 移除指定身份；确认、验证后归档原文件，不直接销毁
 	@$(BIN) remove

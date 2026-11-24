@@ -12,7 +12,7 @@ make new id=example
 make ai id=example
 ```
 
-Each identity has an independent master password. New vaults put `ID` at the first level and pre-create `ID_info`, `ID_contacts`, `ID_account`, `ID_emails`, and `ID_events`. `ID_info` includes profile, education, work, address, vehicle, and health entries with reusable fields. The language setting controls the AI response language; the TUI keeps the same safe local workflow in either language.
+Each identity has an independent master password. New vaults put `ID` at the first level and pre-create `ID_info`, `ID_contacts`, `ID_account`, `ID_emails`, and `ID_events`. `ID_info` includes profile, education, work, address, vehicle, and health entries with reusable fields. The language setting controls the local TUI, prompts, menus, AI replies, and new presets.
 
 ## Native vault layout
 

@@ -550,6 +550,37 @@ impl<'a> Store<'a> {
         println!("已整理 {count} 项项目资料，基础信息位于 ID/ID_info/身份档案。");
         Ok(())
     }
+    pub fn initialize(&self, language: &str) -> Result<()> {
+        ensure!(matches!(language, "en" | "zh-CN"), "不支持的 KDBX 语言");
+        let vault = identity::vault(self.project, self.identity)?;
+        self.session.unlock(&vault, true)?;
+        let _lock = WriteLock::acquire(self.project, self.identity)?;
+        let mut doc = Document::load(self.project, self.identity, self.session)?;
+        let count = doc.initialize(self.identity, language)?;
+        if count == 0 {
+            println!("KDBX 已是所选语言和 ID 结构，无需初始化。");
+            return Ok(());
+        }
+        let prompt = if language == "en" {
+            format!(
+                "Initialize ID groups and presets in English? This keeps existing values, passwords, attachments, and UUIDs. Changes: {count}."
+            )
+        } else {
+            format!(
+                "按中文初始化 ID 群组和个人信息预设？会保留已有值、密码、附件和 UUID。变更：{count} 项。"
+            )
+        };
+        if !ui::confirm(&prompt)? {
+            return Ok(());
+        }
+        doc.save(self.project, self.identity, self.session)?;
+        if language == "en" {
+            println!("Initialized ID groups and presets in English.");
+        } else {
+            println!("已按中文初始化 ID 群组和个人信息预设。");
+        }
+        Ok(())
+    }
     pub fn batch(
         &self,
         items: &[(String, String, String, String)],

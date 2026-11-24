@@ -37,6 +37,19 @@ enum Commands {
         #[command(flatten)]
         identity: Identity,
     },
+    /// 初始化已有 KDBX 的 ID 群组、个人信息预设和语言
+    Init {
+        #[command(flatten)]
+        identity: Identity,
+        #[arg(
+            long = "language",
+            alias = "lang",
+            env = "ID_LANGUAGE",
+            default_value = "current",
+            value_parser = ["current", "select", "zh-CN", "en"]
+        )]
+        language: String,
+    },
     /// 新建独立身份密码库
     New {
         #[command(flatten)]
@@ -184,8 +197,30 @@ fn role(
     Ok(id)
 }
 
+fn requested_language(project: &Project, requested: &str) -> Result<String> {
+    match requested {
+        "current" => Ok(config::Config::load(project)?.ui.language),
+        "zh-CN" | "en" => Ok(requested.into()),
+        "select" => {
+            let choices = vec!["中文（简体）".into(), "English".into()];
+            Ok(
+                if ui::choose(ui::text("选择 KDBX 语言", "Select KDBX language"), &choices)?
+                    == Some(1)
+                {
+                    "en"
+                } else {
+                    "zh-CN"
+                }
+                .into(),
+            )
+        }
+        _ => anyhow::bail!("语言必须是 current、select、zh-CN 或 en"),
+    }
+}
+
 fn execute(cli: Cli, handoff: &mut Option<syncthing::Handoff>) -> Result<()> {
     let project = Project::open(&cli.root)?;
+    ui::set_english(config::Config::load(&project)?.ui.language == "en");
     let session = Session::default();
     match cli.command {
         Commands::New { identity } => {
@@ -196,6 +231,11 @@ fn execute(cli: Cli, handoff: &mut Option<syncthing::Handoff>) -> Result<()> {
             };
             let name = ask(identity.id, prompt)?;
             maintenance::new_identity(&project, &name)?;
+        }
+        Commands::Init { identity, language } => {
+            let id = role(&project, identity, handoff)?;
+            let language = requested_language(&project, &language)?;
+            Store::open(&project, &id, &session)?.initialize(&language)?;
         }
         Commands::Remove { identity } => {
             let terminal = ui::Terminal::new(true)?;
@@ -258,8 +298,11 @@ fn execute(cli: Cli, handoff: &mut Option<syncthing::Handoff>) -> Result<()> {
             let id = role(&project, identity, handoff)?;
             let vault = identity::vault(&project, &id)?;
             session.unlock(&vault, true)?;
-            let first = ui::secret("新主密码: ")?;
-            let second = ui::secret("再次输入新主密码: ")?;
+            let first = ui::secret(ui::text("新主密码: ", "New master password: "))?;
+            let second = ui::secret(ui::text(
+                "再次输入新主密码: ",
+                "Confirm new master password: ",
+            ))?;
             anyhow::ensure!(
                 first.bytes() == second.bytes() && !first.is_empty(),
                 "两次输入不一致，或主密码为空"

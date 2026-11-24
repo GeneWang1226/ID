@@ -2,7 +2,7 @@
 
 ## 身份与解锁
 
-先运行 `make settings` 选择中文或 English，再运行 `make new id=example` 创建身份，最后用 `make ai id=example` 开始整理。语言切换后 AI 回复使用对应语言，资料和密码库结构不变。运行 `make manage` 后，用方向键选择身份，Enter 解锁。也可用 `make manage id=example` 直接打开。各身份使用独立 KDBX；同一进程只缓存当前库的主密码，切换库、退出、锁定或空闲五分钟会清除缓存。
+先运行 `make settings` 选择中文或 English，再运行 `make new id=example` 创建身份，最后用 `make ai id=example` 开始整理。语言设置会切换本地 TUI、提示、菜单、AI 回复和新建身份预设；资料和密码库结构不变。运行 `make manage` 后，用方向键选择身份，Enter 解锁。也可用 `make manage id=example` 直接打开。各身份使用独立 KDBX；同一进程只缓存当前库的主密码，切换库、退出、锁定或空闲五分钟会清除缓存。
 
 管理界面、AI 助手和设置会一直保持全屏。主密码、条目密码、受保护字段与 API key 在界面中央输入，每个字符显示一个圆点，超出输入框宽度后截断，不显示内容；Enter 确认、Backspace 删除、Ctrl+U 清空、Esc / Ctrl+C 取消。退格兼容 SSH 终端的 BS（Ctrl+H）和 DEL 编码；AI 输入框行首退格会与上一行合并。窗口缩放后会重新排版，退出后恢复原终端。独立 CLI 命令保留原来的隐藏输入提示。
 

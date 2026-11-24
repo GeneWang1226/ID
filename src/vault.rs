@@ -118,9 +118,9 @@ impl Session {
     pub fn unlock(&self, database: &Path, fresh: bool) -> Result<()> {
         self.unlock_with(database, fresh, || {
             crate::ui::secret(if fresh {
-                "再次验证主密码: "
+                crate::ui::text("再次验证主密码: ", "Verify master password: ")
             } else {
-                "主密码: "
+                crate::ui::text("主密码: ", "Master password: ")
             })
         })
     }
