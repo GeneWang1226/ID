@@ -121,7 +121,7 @@ doctor: $(BIN) ## 检查 identities 异常；id=身份，fix=1 确认后归档�
 backup: $(BIN) ## 备份各身份加密密码库到 backups/vaults/
 	@$(BIN) backup
 
-organize: $(BIN) ## 将项目群组整理到第一层 ID 及其资料、联系方式、账号、邮箱、事件群组（id=gene）
+organize: $(BIN) ## 整理 ID 群组、按设置语言补齐预设并提取邮箱/手机号登录关联（id=gene）
 	@$(BIN) organize
 
 clipboard-check: $(BIN) ## 重新自测当前 SSH 终端的剪贴板

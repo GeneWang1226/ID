@@ -111,9 +111,9 @@ impl Node {
         }
     }
     pub fn touch(&mut self) {
-        let old = self.child("Times").and_then(|t| {
-            chrono::DateTime::parse_from_rfc3339(t.value("LastModificationTime")).ok()
-        });
+        let old = self
+            .child("Times")
+            .and_then(|t| parse_time(t.value("LastModificationTime")));
         let mut time = chrono::Utc::now();
         if let Some(old) = old {
             time = time.max(old.with_timezone(&chrono::Utc) + chrono::Duration::seconds(1));
@@ -129,7 +129,7 @@ impl Node {
     fn relocate(&mut self) -> Result<()> {
         let old = self
             .child("Times")
-            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t.value("LocationChanged")).ok());
+            .and_then(|t| parse_time(t.value("LocationChanged")));
         self.touch();
         let times = self.child_mut("Times").unwrap();
         let mut changed =
@@ -143,6 +143,17 @@ impl Node {
         times.set("LocationChanged", &changed);
         Ok(())
     }
+}
+
+fn parse_time(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|time| time.with_timezone(&chrono::Utc))
+        .or_else(|| {
+            let bytes: [u8; 8] = STANDARD.decode(value).ok()?.try_into().ok()?;
+            let seconds = i64::from_le_bytes(bytes).checked_sub(62_135_596_800)?;
+            chrono::DateTime::from_timestamp(seconds, 0)
+        })
 }
 
 pub(crate) fn protected(node: &Node) -> bool {
@@ -235,10 +246,11 @@ fn default_protected(key: &str) -> bool {
     )
 }
 
-fn rename_field(entry: &mut Node, old: &str, new: &str) -> bool {
-    if old == new || entry.field(old).is_none() || entry.field(new).is_some() {
-        return false;
+fn rename_field(entry: &mut Node, old: &str, new: &str) -> Result<bool> {
+    if old == new || old == "Notes" || new == "Notes" || entry.field(old).is_none() {
+        return Ok(false);
     }
+    ensure!(entry.field(new).is_none(), "语言迁移目标字段重名，原库保留");
     let category = entry.meta(&format!("ID.Category:{old}")).to_owned();
     let note = entry.meta(&format!("ID.Note:{old}")).to_owned();
     if let Some(field) = entry
@@ -259,8 +271,7 @@ fn rename_field(entry: &mut Node, old: &str, new: &str) -> bool {
     if entry.meta("ID.IdentityNameField") == old {
         entry.set_meta("ID.IdentityNameField", new);
     }
-    entry.touch();
-    true
+    Ok(true)
 }
 
 const PROJECT_ROOT: &str = "ID";
@@ -484,242 +495,11 @@ pub(crate) fn create(
         };
         let mut root = new_group(PROJECT_ROOT, 48);
         root.set_meta("ID.Group", "root");
-        root.set_meta("ID.Language", language);
-        let mut info = new_group(INFO_GROUP, 9);
-        info.set_meta("ID.Group", "info");
-        let mut contacts = new_group(CONTACT_GROUP, 5);
-        contacts.set_meta("ID.Group", "contact");
-        let mut accounts = new_group(ACCOUNT_GROUP, 48);
-        accounts.set_meta("ID.Group", "account");
-        let mut emails = new_group(EMAIL_GROUP, 19);
-        emails.set_meta("ID.Group", "email");
-        let mut events = new_group(EVENT_GROUP, 22);
-        events.set_meta("ID.Group", "event");
-        root.children.push(info);
-        root.children.extend([contacts, accounts, emails, events]);
         doc.root.child_mut("Root").unwrap().children.push(root);
-        let english = language == "en";
-        let profile_title = if english {
-            "Identity profile"
-        } else {
-            "身份档案"
-        };
-        let id = doc.add(profile_title, "info", 9)?;
-        let entry = doc.entry_mut(&id)?;
-        entry.set_meta("ID.InfoType", "profile");
-        let profile_fields = if english {
-            [
-                "Identity name",
-                "Name",
-                "English name",
-                "Nickname",
-                "Birthday",
-                "Nationality",
-                "Document type",
-                "Document number",
-                "City",
-                "Time zone",
-                "Personal notes",
-            ]
-        } else {
-            [
-                "身份名",
-                "姓名",
-                "英文名",
-                "昵称",
-                "生日",
-                "国籍",
-                "证件类型",
-                "证件号码",
-                "常住城市",
-                "时区",
-                "个人备注",
-            ]
-        };
-        entry.set_meta("ID.IdentityNameField", profile_fields[0]);
-        for (index, key) in profile_fields.into_iter().enumerate() {
-            let value = if index == 0 { name } else { "" };
-            let protected = index == 7;
-            entry.set_field(key, value, protected);
-            entry.set_meta(&format!("ID.Category:{key}"), "id-info");
-        }
-        entry.touch();
-        let dimensions = if english {
-            [
-                (
-                    "Education",
-                    "education",
-                    [
-                        "School",
-                        "Degree",
-                        "Major",
-                        "Start date",
-                        "End date",
-                        "Location",
-                        "Notes",
-                    ],
-                ),
-                (
-                    "Work history",
-                    "work",
-                    [
-                        "Company",
-                        "Role",
-                        "Department",
-                        "Start date",
-                        "End date",
-                        "Location",
-                        "Notes",
-                    ],
-                ),
-                (
-                    "Address",
-                    "address",
-                    [
-                        "Type",
-                        "Country/region",
-                        "State/province",
-                        "City",
-                        "Address",
-                        "Postal code",
-                        "Notes",
-                    ],
-                ),
-                (
-                    "Vehicle",
-                    "vehicle",
-                    [
-                        "Make",
-                        "Model",
-                        "License plate",
-                        "VIN",
-                        "Purchase date",
-                        "Insurance expiry",
-                        "Notes",
-                    ],
-                ),
-                (
-                    "Health",
-                    "health",
-                    [
-                        "Blood type",
-                        "Allergies",
-                        "Emergency contact",
-                        "Notes",
-                        "Medical notes",
-                        "Insurance",
-                        "Medication",
-                    ],
-                ),
-            ]
-        } else {
-            [
-                (
-                    "教育经历",
-                    "education",
-                    [
-                        "学校",
-                        "学历",
-                        "专业",
-                        "开始时间",
-                        "结束时间",
-                        "所在地",
-                        "备注",
-                    ],
-                ),
-                (
-                    "工作经历",
-                    "work",
-                    [
-                        "公司",
-                        "职位",
-                        "部门",
-                        "开始时间",
-                        "结束时间",
-                        "所在地",
-                        "备注",
-                    ],
-                ),
-                (
-                    "地址信息",
-                    "address",
-                    [
-                        "地址类型",
-                        "国家/地区",
-                        "省/州",
-                        "城市",
-                        "详细地址",
-                        "邮编",
-                        "备注",
-                    ],
-                ),
-                (
-                    "车辆信息",
-                    "vehicle",
-                    [
-                        "品牌",
-                        "型号",
-                        "车牌号",
-                        "VIN",
-                        "购买日期",
-                        "保险到期",
-                        "备注",
-                    ],
-                ),
-                (
-                    "健康信息",
-                    "health",
-                    [
-                        "血型",
-                        "过敏史",
-                        "紧急联系人",
-                        "备注",
-                        "医疗备注",
-                        "保险信息",
-                        "用药说明",
-                    ],
-                ),
-            ]
-        };
-        for (title, kind, fields) in dimensions {
-            let entry_id = doc.add(title, "info", 9)?;
-            let entry = doc.entry_mut(&entry_id)?;
-            entry.set_meta("ID.InfoType", kind);
-            for key in fields {
-                entry.set_field(
-                    key,
-                    "",
-                    matches!(
-                        key,
-                        "VIN"
-                            | "车牌号"
-                            | "License plate"
-                            | "过敏史"
-                            | "Allergies"
-                            | "保险信息"
-                            | "Insurance"
-                            | "用药说明"
-                            | "Medication"
-                    ),
-                );
-                entry.set_meta(&format!("ID.Category:{key}"), kind);
-            }
-            entry.touch();
-        }
-        let contacts = if english {
-            [
-                "Phone number · primary",
-                "Phone number · work",
-                "Phone number · backup",
-            ]
-        } else {
-            ["手机号码 · 主", "手机号码 · 工作", "手机号码 · 备用"]
-        };
-        for title in contacts {
-            let contact_id = doc.add(title, "contact", 5)?;
-            doc.entry_mut(&contact_id)?
-                .set_meta("ID.ContactType", "phone");
-        }
+        doc.initialize(name, language)?;
+        let id = crate::store::information_id(&doc)?.context("基础信息不存在")?;
+        let profile_title = doc.entry_mut(&id)?.field_value("Title").to_owned();
+        let profile_fields = profile_fields(language == "en");
         let xml = serialize(&doc.root)?;
         let (_memory, input) = xml_input(&xml)?;
         let temporary = tempfile::Builder::new()
@@ -1306,14 +1086,22 @@ impl Document {
         } else {
             "身份档案"
         };
-        changed += self.rename_title(&profile_id, profile_title)?;
+        let current_title = self.entry_mut(&profile_id)?.field_value("Title").to_owned();
+        if matches!(
+            current_title.as_str(),
+            "身份档案" | "Identity profile" | "基础信息"
+        ) || current_title == identity
         {
+            changed += self.rename_title(&profile_id, profile_title)?;
+        }
+        {
+            let before = changed;
             let entry = self.entry_mut(&profile_id)?;
             entry.set_meta("ID.InfoType", "profile");
             let fields = profile_fields(english);
             for desired in fields {
                 if let Some(old) = translate_field("profile", desired, !english)
-                    && rename_field(entry, old, desired)
+                    && rename_field(entry, old, desired)?
                 {
                     changed += 1;
                 }
@@ -1325,6 +1113,9 @@ impl Document {
                 }
             }
             entry.set_meta("ID.IdentityNameField", fields[0]);
+            if changed > before {
+                entry.touch();
+            }
         }
 
         for preset in preset_list(english) {
@@ -1340,12 +1131,20 @@ impl Document {
                     self.add(preset.title, "info", 9)?
                 }
             };
-            changed += self.rename_title(&id, preset.title)?;
+            let current = self.entry_mut(&id)?.field_value("Title").to_owned();
+            if PRESETS_ZH
+                .iter()
+                .chain(PRESETS_EN)
+                .any(|known| known.kind == preset.kind && known.title == current)
+            {
+                changed += self.rename_title(&id, preset.title)?;
+            }
+            let before = changed;
             let entry = self.entry_mut(&id)?;
             entry.set_meta("ID.InfoType", preset.kind);
             for desired in preset.fields {
                 if let Some(old) = translate_field(preset.kind, desired, !english)
-                    && rename_field(entry, old, desired)
+                    && rename_field(entry, old, desired)?
                 {
                     changed += 1;
                 }
@@ -1354,6 +1153,9 @@ impl Document {
                     entry.set_meta(&format!("ID.Category:{desired}"), preset.kind);
                     changed += 1;
                 }
+            }
+            if changed > before {
+                entry.touch();
             }
         }
 
@@ -2121,6 +1923,31 @@ pub fn backup(project: &Project, identity: &str) -> Result<PathBuf> {
 mod tests {
     use super::*;
     #[test]
+    fn updates_advance_both_iso_and_kdbx4_timestamps() {
+        let old = chrono::Utc::now() + chrono::Duration::minutes(2);
+        let old = chrono::DateTime::from_timestamp(old.timestamp(), 0).unwrap();
+        for value in [
+            old.to_rfc3339(),
+            STANDARD.encode((old.timestamp() + 62_135_596_800).to_le_bytes()),
+        ] {
+            let mut entry = Node::new("Entry");
+            let mut times = Node::new("Times");
+            times.set("LastModificationTime", &value);
+            times.set("LocationChanged", &value);
+            entry.children.push(times);
+            entry.touch();
+            let changed =
+                parse_time(entry.child("Times").unwrap().value("LastModificationTime")).unwrap();
+            assert_eq!(changed, old + chrono::Duration::seconds(1));
+            entry.relocate().unwrap();
+            let moved = parse_time(entry.child("Times").unwrap().value("LocationChanged")).unwrap();
+            assert!(moved > changed);
+        }
+        assert!(parse_time("invalid").is_none());
+        assert!(parse_time(&STANDARD.encode(i64::MIN.to_le_bytes())).is_none());
+    }
+
+    #[test]
     fn xml_roundtrip_preserves_unknown_data_and_protection() {
         let xml = br#"<KeePassFile><Meta><CustomIcons><Icon><UUID>icon</UUID><Data>YWJj</Data></Icon></CustomIcons></Meta><Root><Group><Name>Root</Name><Entry><UUID>entry</UUID><String><Key>Title</Key><Value>A &amp; B</Value></String><String><Key>Secret</Key><Value ProtectInMemory="True">synthetic</Value></String><History><Entry><UUID>entry</UUID><Tags>old</Tags></Entry></History><Unknown a="b">keep</Unknown></Entry></Group></Root></KeePassFile>"#;
         let mut doc = Document {
@@ -2288,6 +2115,7 @@ mod tests {
         };
         let count = doc.initialize("alice", "en").unwrap();
         assert!(count > 0);
+        assert_eq!(doc.initialize("alice", "en").unwrap(), 0);
         assert_eq!(
             doc.groups()
                 .iter()
@@ -2320,11 +2148,32 @@ mod tests {
         doc.entry_mut(&profile_id)
             .unwrap()
             .set_field("Name", "Alice", false);
+        doc.entry_mut(&profile_id).unwrap().set_field(
+            "Document number",
+            "synthetic-document",
+            true,
+        );
+        doc.entry_mut(&profile_id)
+            .unwrap()
+            .set_field("Notes", "Keep native notes", false);
         doc.initialize("alice", "zh-CN").unwrap();
         {
             let profile = doc.entry_mut(&profile_id).unwrap();
             assert_eq!(profile.field_value("姓名"), "Alice");
+            assert_eq!(profile.field_value("证件号码"), "synthetic-document");
+            assert!(protected(profile.field("证件号码").unwrap()));
+            assert_eq!(profile.field_value("Notes"), "Keep native notes");
         }
         assert!(doc.find_path("ID/ID_info/身份档案").unwrap().is_some());
+        assert_eq!(doc.initialize("alice", "zh-CN").unwrap(), 0);
+        doc.entry_mut(&profile_id)
+            .unwrap()
+            .set_field("Title", "My custom profile", false);
+        doc.initialize("alice", "en").unwrap();
+        assert!(
+            doc.find_path("ID/ID_info/My custom profile")
+                .unwrap()
+                .is_some()
+        );
     }
 }

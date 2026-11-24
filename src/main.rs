@@ -258,7 +258,7 @@ fn execute(cli: Cli, handoff: &mut Option<syncthing::Handoff>) -> Result<()> {
         } => {
             let _terminal = ui::Terminal::new(true)?;
             let id = role(&project, identity, handoff)?;
-            browser::manage(&project, &id, view, category, &session)?;
+            browser::manage(&project, &id, view, category, &session, None)?;
         }
         Commands::Pass { entry, field, show } => {
             let id = role(&project, entry.identity, handoff)?;

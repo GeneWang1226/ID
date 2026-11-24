@@ -9,6 +9,7 @@ pub mod grants;
 pub mod identity;
 pub mod import;
 mod kdbx;
+pub mod logins;
 pub mod maintenance;
 pub mod security;
 pub mod store;

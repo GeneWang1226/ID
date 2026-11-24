@@ -297,9 +297,9 @@ impl Browser {
                         "{}{}",
                         ui::color(
                             if english {
-                                "c Fields  e Edit  o Actions  f Delete field  "
+                                "c Fields  g Logins  e Edit  o Actions  f Delete field  "
                             } else {
-                                "c 字段  e 修改  o 操作  f 删字段  "
+                                "c 字段  g 登录方式  e 修改  o 操作  f 删字段  "
                             },
                             "2",
                         ),
@@ -349,7 +349,7 @@ impl Browser {
                         self.expanded = !self.expanded;
                         follow = true;
                     }
-                    KeyCode::Char(c @ ('e' | 'o' | 'f' | 'x' | 'c'))
+                    KeyCode::Char(c @ ('e' | 'o' | 'f' | 'x' | 'c' | 'g'))
                         if self.expanded && !current.is_empty() =>
                     {
                         return Ok(Action::Record(pages[self.page].start + self.selected, c));
@@ -408,6 +408,7 @@ pub fn manage(
     mut view: String,
     mut category: String,
     session: &Session,
+    mut focus: Option<String>,
 ) -> Result<()> {
     let _terminal = ui::Terminal::new(true)?;
     let store = Store::open(project, identity, session)?;
@@ -415,6 +416,19 @@ pub fn manage(
     loop {
         let items = store.items(identity)?;
         let records = store::records(&items, &BTreeMap::new(), &view, &category);
+        if let Some(id) = focus.take() {
+            let height = terminal::size()?.1 as usize;
+            if let Some(index) = records.iter().position(|record| record.item.id == id) {
+                let pages = batches(&records, height);
+                browser.page = pages
+                    .iter()
+                    .position(|page| page.contains(&index))
+                    .unwrap_or(0);
+                browser.selected = index - pages[browser.page].start;
+                browser.expanded = true;
+                browser.offset = 0;
+            }
+        }
         let action = browser.choose(identity, &view, &records, &items)?;
         if matches!(action, Action::Exit) {
             return Ok(());
@@ -472,12 +486,21 @@ pub fn manage(
                             ui::text("删除整条", "Delete entry"),
                             ui::text("取用字段", "Use field"),
                         ];
+                        let mut keys = vec!['e', 'v', 'a', 'p', 'P', 'i', 't', 's', 'f', 'x', 'c'];
                         if item.category == "account" {
                             choices.push(if item.email {
                                 ui::text("邮箱常用属性", "Email fields")
                             } else {
                                 ui::text("归为邮箱", "Mark as email")
                             });
+                            keys.push('m');
+                        }
+                        if matches!(item.category.as_str(), "account" | "contact") {
+                            choices.push(ui::text(
+                                "登录方式 / 关联账号",
+                                "Login methods / linked accounts",
+                            ));
+                            keys.push('g');
                         }
                         let Some(i) = ui::choose(
                             &item.key,
@@ -486,9 +509,17 @@ pub fn manage(
                         else {
                             return Ok(());
                         };
-                        key = ['e', 'v', 'a', 'p', 'P', 'i', 't', 's', 'f', 'x', 'c', 'm'][i];
+                        key = keys[i];
                     }
                     match key {
+                        'g' if matches!(item.category.as_str(), "account" | "contact") => {
+                            if let Some(id) = crate::logins::edit(&store, &item.id)? {
+                                focus = Some(id);
+                                view = "all".into();
+                                category.clear();
+                                browser = Browser::default();
+                            }
+                        }
                         'e' => {
                             let text = ui::input(ui::text(
                                 "新备注（Enter 保留，- 清空）: ",
@@ -504,11 +535,13 @@ pub fn manage(
                         }
                         'a' => edit_field(&store, item, None)?,
                         'v' => {
-                            let mut keys = if item.category == "account" {
-                                vec!["UserName".to_string(), "URL".into()]
-                            } else {
-                                Vec::new()
-                            };
+                            let mut keys = Vec::new();
+                            if matches!(item.category.as_str(), "account" | "contact") {
+                                keys.push("UserName".to_owned());
+                            }
+                            if item.category == "account" {
+                                keys.push("URL".into());
+                            }
                             keys.extend(item.fields.iter().map(|f| f.name.clone()));
                             let labels = keys
                                 .iter()

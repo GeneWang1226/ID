@@ -36,6 +36,9 @@ pub struct Item {
     pub attachments: Vec<String>,
     pub public_notes: bool,
     pub email: bool,
+    pub phone: bool,
+    pub login_links: Vec<crate::logins::LoginLink>,
+    pub login_links_valid: bool,
 }
 impl Item {
     pub fn group_path(&self) -> &str {
@@ -314,6 +317,12 @@ pub(crate) fn snapshot(doc: &Document) -> Vec<Item> {
                         .unwrap_or(EMAIL_FIELDS.len())
                 });
             }
+            let phone = kind == "contact"
+                && (e.meta("ID.ContactType") == "phone"
+                    || ["手机", "电话", "phone", "mobile"]
+                        .iter()
+                        .any(|key| title.to_lowercase().contains(key)));
+            let links = crate::logins::read(e);
             Item {
                 id: e.value("UUID").into(),
                 category: kind.into(),
@@ -343,6 +352,9 @@ pub(crate) fn snapshot(doc: &Document) -> Vec<Item> {
                     .collect(),
                 public_notes: e.meta("ID.PublicNotes") == "true",
                 email,
+                phone,
+                login_links_valid: links.is_ok(),
+                login_links: links.unwrap_or_default(),
             }
         })
         .collect::<Vec<_>>();
@@ -380,6 +392,7 @@ pub(crate) fn put_document(
             Some(id) => id,
             None => doc.add(key, "contact", 5)?,
         };
+        crate::logins::confirm_source_change(doc, &id, value)?;
         let entry = doc.entry_mut(&id)?;
         ensure!(
             entry.field("UserName").is_none_or(|n| !kdbx::protected(n)),
@@ -536,18 +549,95 @@ impl<'a> Store<'a> {
     pub fn organize(&self) -> Result<()> {
         let _lock = WriteLock::acquire(self.project, self.identity)?;
         let mut doc = Document::load(self.project, self.identity, self.session)?;
-        let count = doc.organize(self.identity)?;
+        let before = snapshot(&doc);
+        let groups = doc
+            .groups()
+            .into_iter()
+            .map(|(path, group)| (group.value("UUID").to_owned(), path))
+            .collect::<BTreeMap<_, _>>();
+        let language = crate::config::Config::load(self.project)?.ui.language;
+        let mut count = doc.initialize(self.identity, &language)?;
+        count += crate::logins::extract(&mut doc, |account, kind, value, matches| {
+            let labels = matches
+                .iter()
+                .map(|item| item.path.clone())
+                .collect::<Vec<_>>();
+            let title = format!("{} · {} · {value}", account.path, kind.label());
+            let i = ui::choose(&title, &labels)?.context("已取消整理，未保存")?;
+            Ok(matches[i].id.clone())
+        })?;
         if count == 0 {
-            println!("项目条目已归组，无需整理。");
+            println!(
+                "{}",
+                ui::text(
+                    "项目条目已归组，预设与登录关联已补齐，无需整理。",
+                    "Groups, presets and login links are up to date."
+                )
+            );
             return Ok(());
         }
+        println!("{}", ui::text("整理预览", "Organization preview"));
+        for (path, group) in doc.groups() {
+            if groups.get(group.value("UUID")) != Some(&path) {
+                println!(
+                    "  {} → {}",
+                    groups
+                        .get(group.value("UUID"))
+                        .map(String::as_str)
+                        .unwrap_or("+"),
+                    ui::clean(&path)
+                );
+            }
+        }
+        let after = snapshot(&doc);
+        for item in &after {
+            if let Some(old) = before.iter().find(|old| old.id == item.id) {
+                if old.path != item.path {
+                    println!("  {} → {}", ui::clean(&old.path), ui::clean(&item.path));
+                }
+                let added = item
+                    .fields
+                    .iter()
+                    .filter(|field| !old.fields.iter().any(|old| old.name == field.name))
+                    .map(|field| ui::clean(&field.name))
+                    .collect::<Vec<_>>();
+                if !added.is_empty() {
+                    println!(
+                        "  {} · {}: {}",
+                        ui::clean(&item.path),
+                        ui::text("补齐字段", "Add fields"),
+                        added.join(", ")
+                    );
+                }
+                for (label, value) in crate::logins::related_rows(item, &after) {
+                    if item.login_links != old.login_links {
+                        println!(
+                            "  {} · {label}: {}",
+                            ui::clean(&item.path),
+                            ui::clean(&value)
+                        );
+                    }
+                }
+            } else {
+                println!("  + {}", ui::clean(&item.path));
+            }
+        }
         if !ui::confirm(&format!(
-            "将整理 {count} 项项目资料到 ID/；基础信息统一到 ID/ID_info/身份档案，邮箱归入 ID/ID_emails。先留加密备份，保留 UUID、密码、附件和历史。"
+            "{} {count} {}",
+            ui::text("将整理", "Apply"),
+            ui::text(
+                "项变更，按设置语言补齐预设及登录关联？先留加密备份，保留 UUID、密码、附件和历史。",
+                "changes using the configured language? An encrypted backup is kept; UUIDs, passwords, attachments and history are preserved."
+            )
         ))? {
             return Ok(());
         }
         doc.save(self.project, self.identity, self.session)?;
-        println!("已整理 {count} 项项目资料，基础信息位于 ID/ID_info/身份档案。");
+        println!(
+            "{} {count} {}",
+            ui::text("已整理", "Applied"),
+            ui::text("项项目资料。", "changes.")
+        );
         Ok(())
     }
     pub fn initialize(&self, language: &str) -> Result<()> {
@@ -633,6 +723,13 @@ impl<'a> Store<'a> {
             "此标准字段请用对应操作编辑"
         );
         self.update(|d| {
+            if key == "UserName" {
+                if secret {
+                    crate::logins::require_unreferenced(d, id)?;
+                } else {
+                    crate::logins::confirm_source_change(d, id, value)?;
+                }
+            }
             let e = d.entry_mut(id)?;
             ensure!(
                 secret || e.field(key).is_none_or(|n| !kdbx::protected(n)),
@@ -661,6 +758,9 @@ impl<'a> Store<'a> {
         self.session
             .unlock(&identity::vault(self.project, identity)?, true)?;
         self.update(|d| {
+            if key == "UserName" {
+                crate::logins::require_unreferenced(d, id)?;
+            }
             let e = d.entry_mut(id)?;
             ensure!(e.field(key).is_some(), "字段不存在");
             e.remove_field(key);
@@ -678,6 +778,7 @@ impl<'a> Store<'a> {
         self.session
             .unlock(&identity::vault(self.project, identity)?, true)?;
         self.update(|d| {
+            crate::logins::require_unreferenced(d, id)?;
             d.entry_mut(id)?;
             let path = d
                 .entries()
@@ -867,6 +968,9 @@ pub fn write_password(
         Some(id) => id,
         None => doc.add(&title, "account", 0)?,
     };
+    if let Some(user) = &user {
+        crate::logins::confirm_source_change(&doc, &id, user)?;
+    }
     let entry = doc.entry_mut(&id)?;
     if let Some(user) = user {
         entry.set_field("UserName", &user, false);
@@ -1040,7 +1144,7 @@ impl Record {
             }
         )
     }
-    pub fn details(&self, _items: &[Item]) -> Vec<(String, String)> {
+    pub fn details(&self, items: &[Item]) -> Vec<(String, String)> {
         let i = &self.item;
         let mut fields = vec![
             ("条目".into(), i.key.clone()),
@@ -1056,6 +1160,10 @@ impl Record {
         if !i.note.is_empty() {
             fields.push(("备注".into(), i.note.clone()));
         }
+        if i.category == "contact" {
+            fields.push((ui::text("内容", "Value").into(), i.value.clone()));
+        }
+        fields.extend(crate::logins::related_rows(i, items));
         for f in &i.fields {
             let label = if f.category.is_empty() {
                 f.name.clone()
