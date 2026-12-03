@@ -1858,3 +1858,88 @@ class CliTests(unittest.TestCase):
         self.assertNotIn(b'PRIVATE_BOB',output)
         account=next(e for e in self.entries() if self.values(e)['Title']=='Site')
         self.assertTrue(any(i.findtext('Key')=='ID.LoginLinks' for i in account.findall('CustomData/Item')))
+
+    def test_ai_creates_account_using_existing_email_without_username_or_password(self):
+        self.item(key='Gmail',category='email',value='me@example.com')
+        self.keepass('alice','edit',['ID/ID_emails/Gmail','-p'],MASTER+'\n'+PASSWORD+'\n')
+        mail_uuid=self.entries_in_group('ID_emails')[0].findtext('UUID')
+        self.add('PRIVATE_BOB',name='bob')
+        def tool(view):
+            return {'role':'assistant','content':None,'tool_calls':[{'id':'query','type':'function','function':{
+                'name':'manage','arguments':json.dumps({'type':view})}}]}
+        draft={'reply':'选择已有邮箱创建 Vercel','actions':[
+            {'identity':'alice','action':'account-add','title':'Vercel','login_source':'ID/ID_emails/Gmail'}]}
+        requests=self.ai_server([(200,{'choices':[{'message':tool('email')}]}),
+            (200,{'choices':[{'message':{'content':json.dumps(draft)}}]}),
+            (200,{'choices':[{'message':tool('all')}]}),
+            (200,{'choices':[{'message':{'content':json.dumps({'reply':'关联已查到'})}}]})])
+        t=Terminal(self,['ai','--id','alice'],height=40)
+        t.expect('主密码:');t.send(MASTER+'\r');t.expect('空行提交')
+        t.send('用已有Gmail作为Vercel的主要登录方式，记录Vercel\r\r')
+        t.expect('填写账号 Vercel');t.send(ENTER);t.expect('账号登录方式')
+        t.expect('› 登录邮箱');t.send(ENTER);t.expect('备注（可空）:');t.send('Website\r')
+        t.expect('账号密码',timeout=30);t.expect('› 暂不设置');t.send(ENTER);t.expect('空行提交')
+        t.send('查询现有账号\r\r');t.expect('关联已查到');t.expect('下一步');t.send('q');output=t.finish()
+        self.assertNotIn('登录名 / 邮箱 / 手机号:'.encode(),output)
+        self.assertNotIn('新条目密码:'.encode(),output)
+        entries=self.entries();self.assertEqual(len(entries),2)
+        site=next(e for e in entries if self.values(e)['Title']=='Vercel')
+        self.assertEqual(self.values(site)['UserName'],'');self.assertEqual(self.values(site)['Password'],'')
+        self.assertEqual(json.loads(next(i.findtext('Value') for i in site.findall('CustomData/Item')
+            if i.findtext('Key')=='ID.LoginLinks')),[{'type':'email','target_uuid':mail_uuid}])
+        mail=self.entries_in_group('ID_emails')[0]
+        self.assertEqual(mail.findtext('UUID'),mail_uuid);self.assertEqual(self.values(mail)['Password'],PASSWORD)
+        data=json.loads(requests[3]['messages'][-1]['content'])
+        site=next(row for row in data['rows'] if row.get('name')=='Vercel')
+        self.assertEqual(site['login'],'me@example.com');self.assertEqual(site['username'],'')
+        self.assertEqual(site['login_methods'][0]['value'],'me@example.com')
+        self.assertEqual(next(row for row in data['rows'] if row.get('name')=='Gmail')['used_by'],['ID/ID_account/Vercel'])
+        for secret in [MASTER,PASSWORD,'PRIVATE_BOB']:
+            self.assertNotIn(secret,json.dumps(requests));self.assertNotIn(secret.encode(),output)
+
+    def test_manage_creates_account_using_existing_phone_and_later_adds_username(self):
+        self.item(key='手机号码 · 主',category='contact',value='13800138000')
+        phone_uuid=self.entries()[0].findtext('UUID')
+        t=Terminal(self,['manage','--id','alice','--type','account'],height=40)
+        t.expect('主密码:');t.send(MASTER+'\r');t.expect('n 新增');t.send('n')
+        t.expect('联系方式');t.send(ENTER);t.expect('名称:');t.send('Telegram\r')
+        t.expect('账号登录方式');t.send(DOWN+ENTER);t.expect('备注（可空）:');t.send('Phone login\r')
+        t.expect('Enter 展开',timeout=30);t.send(ENTER);t.expect('登录手机号');t.expect('13800138000')
+        t.send('o');t.expect('编辑字段');t.send(DOWN+ENTER);t.expect('登录名');t.send(ENTER)
+        t.expect('字段类型');t.send(ENTER);t.expect('字段内容:');t.send('new-username\r')
+        t.expect('字段备注:');t.send(ENTER);t.expect('Enter 收起',timeout=30);t.send('q');t.finish()
+        account=next(e for e in self.entries() if self.values(e)['Title']=='Telegram')
+        self.assertEqual(self.values(account)['UserName'],'new-username')
+        self.assertEqual(self.values(account)['Password'],'')
+        links=json.loads(next(i.findtext('Value') for i in account.findall('CustomData/Item') if i.findtext('Key')=='ID.LoginLinks'))
+        self.assertEqual(links,[{'type':'phone','target_uuid':phone_uuid}])
+        self.assertEqual(len(self.entries()),2)
+
+    def test_account_source_cancel_and_concurrent_duplicate_keep_vault_unchanged(self):
+        self.item(key='Mail',category='email',value='me@example.com')
+        vault=self.root/'identities/alice/passwords/alice.kdbx';before=vault.read_bytes()
+        t=Terminal(self,['manage','--id','alice','--type','account'])
+        t.expect('主密码:');t.send(MASTER+'\r');t.expect('n 新增');t.send('n')
+        t.expect('联系方式');t.send(ENTER);t.expect('名称:');t.send('Vercel\r')
+        t.expect('账号登录方式');t.send('q');t.expect('Enter 展开');t.send('q');t.finish()
+        self.assertEqual(vault.read_bytes(),before)
+        t=Terminal(self,['manage','--id','alice','--type','account'])
+        t.expect('主密码:');t.send(MASTER+'\r');t.expect('n 新增');t.send('n')
+        t.expect('联系方式');t.send(ENTER);t.expect('名称:');t.send('Vercel\r')
+        t.expect('账号登录方式');t.send(DOWN+ENTER);t.expect('备注（可空）:')
+        self.add('Vercel');before=vault.read_bytes()
+        t.send(ENTER);t.expect('已有同名条目，未覆盖');t.expect('回车返回');t.send(ENTER)
+        t.expect('Enter 展开');t.send('q');t.finish()
+        self.assertEqual(vault.read_bytes(),before)
+        account=next(e for e in self.entries() if self.values(e)['Title']=='Vercel')
+        self.assertEqual(self.values(account)['Password'],PASSWORD)
+        self.assertFalse(any(i.findtext('Key')=='ID.LoginLinks' for i in account.findall('CustomData/Item')))
+        t=Terminal(self,['manage','--id','alice','--type','account'])
+        t.expect('主密码:');t.send(MASTER+'\r');t.expect('n 新增');t.send('n')
+        t.expect('联系方式');t.send(ENTER);t.expect('名称:');t.send('Unavailable source\r')
+        t.expect('账号登录方式');t.send(DOWN+ENTER);t.expect('备注（可空）:')
+        self.keepass('alice','edit',['ID/ID_emails/Mail','-u','not-an-email']);before=vault.read_bytes()
+        t.send(ENTER);t.expect('请选择已填写的邮箱或手机号条目');t.expect('回车返回');t.send(ENTER)
+        t.expect('Enter 展开');t.send('q');t.finish()
+        self.assertEqual(vault.read_bytes(),before)
+        self.assertFalse(any(self.values(e)['Title']=='Unavailable source' for e in self.entries()))

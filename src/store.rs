@@ -50,8 +50,20 @@ impl Item {
     pub fn name(&self) -> String {
         self.key.clone()
     }
-    pub fn username(&self) -> String {
-        self.value.clone()
+    pub fn username<'a>(&'a self, items: &'a [Item]) -> &'a str {
+        if !self.value.is_empty() {
+            return &self.value;
+        }
+        self.login_links
+            .iter()
+            .find_map(|link| {
+                items.iter().find(|source| {
+                    source.id == link.target_uuid
+                        && crate::logins::source_type(source) == Some(link.kind)
+                })
+            })
+            .map(|source| source.value.as_str())
+            .unwrap_or("")
     }
     pub fn title(&self) -> String {
         self.path.clone()
@@ -361,6 +373,37 @@ pub(crate) fn snapshot(doc: &Document) -> Vec<Item> {
     items.sort_by(|a, b| (&a.category, &a.key).cmp(&(&b.category, &b.key)));
     items
 }
+fn create_account_document(
+    doc: &mut Document,
+    title: &str,
+    user: &str,
+    note: &str,
+    source: Option<&str>,
+) -> Result<String> {
+    ensure!(
+        !title.trim().is_empty() && !title.chars().any(char::is_control),
+        "条目标题无效"
+    );
+    ensure!(
+        item_category("account", title) == "account",
+        "请选择账号名称"
+    );
+    ensure!(
+        !user.trim().is_empty() || source.is_some(),
+        "请填写登录名或选择已有邮箱、手机号"
+    );
+    ensure!(doc.find_entry(title)?.is_none(), "已有同名条目，未覆盖");
+    let id = doc.add(title, "account", 1)?;
+    let entry = doc.entry_mut(&id)?;
+    entry.set_field("UserName", user.trim(), false);
+    entry.set_field("Notes", note, false);
+    entry.set_meta("ID.PublicNotes", "true");
+    if let Some(source) = source {
+        crate::logins::link(doc, &id, source)?;
+    }
+    Ok(id)
+}
+
 pub(crate) fn put_document(
     doc: &mut Document,
     category: &str,
@@ -527,11 +570,14 @@ impl<'a> Store<'a> {
         self.scope(identity)?;
         self.update(|d| put_document(d, category, key, value, note))
     }
-    pub fn create_account(&self, title: &str, user: &str, note: &str) -> Result<()> {
-        self.update(|d| {
-            ensure!(d.find_entry(title)?.is_none(), "已有同名条目，未覆盖");
-            put_document(d, "account", title, user, note)
-        })
+    pub fn create_account(
+        &self,
+        title: &str,
+        user: &str,
+        note: &str,
+        source: Option<&str>,
+    ) -> Result<String> {
+        self.update(|d| create_account_document(d, title, user, note, source))
     }
     pub fn create_email(&self, title: &str, user: &str, note: &str) -> Result<()> {
         self.update(|d| {
@@ -1256,6 +1302,64 @@ pub fn write_lock(project: &Project, identity: &str) -> Result<impl Sized> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn account_can_start_with_a_login_source_and_add_a_username_later() {
+        let mut doc = Document {
+            root: kdbx::parse(
+                b"<KeePassFile><Root><Group><Name>Root</Name></Group></Root></KeePassFile>",
+            )
+            .unwrap(),
+            fingerprint: [0; 32],
+            deletions: vec![],
+            original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
+        };
+        let mail = crate::logins::create_source(
+            &mut doc,
+            crate::logins::LoginType::Email,
+            "me@example.com",
+        )
+        .unwrap();
+        doc.entry_mut(&mail)
+            .unwrap()
+            .set_field("Password", "synthetic-mail-password", true);
+        assert!(create_account_document(&mut doc, "Empty", "", "", None).is_err());
+        let id = create_account_document(&mut doc, "Vercel", "", "Website", Some(&mail)).unwrap();
+        assert!(create_account_document(&mut doc, "vercel", "other", "", None).is_err());
+        let items = snapshot(&doc);
+        let account = items.iter().find(|item| item.id == id).unwrap();
+        assert_eq!(account.username(&items), "me@example.com");
+        assert_eq!(account.value, "");
+        assert!(!account.password_set && !account.email);
+        assert_eq!(account.login_links[0].target_uuid, mail);
+        doc.entry_mut(&id)
+            .unwrap()
+            .set_field("UserName", "my-username", false);
+        let items = snapshot(&doc);
+        let account = items.iter().find(|item| item.id == id).unwrap();
+        assert_eq!(account.username(&items), "my-username");
+        assert_eq!(account.login_links.len(), 1);
+        doc.entry_mut(&mail)
+            .unwrap()
+            .set_field("UserName", "secret@example.com", true);
+        doc.entry_mut(&id).unwrap().set_field("UserName", "", false);
+        let items = snapshot(&doc);
+        assert_eq!(
+            items
+                .iter()
+                .find(|item| item.id == id)
+                .unwrap()
+                .username(&items),
+            ""
+        );
+        assert!(create_account_document(&mut doc, "Invalid source", "", "", Some(&mail)).is_err());
+        assert_eq!(
+            doc.entry_mut(&mail).unwrap().field_value("Password"),
+            "synthetic-mail-password"
+        );
+    }
+
     #[test]
     fn email_group_presets_preserve_secrets_and_do_not_classify_login_addresses() {
         let mut doc = Document {

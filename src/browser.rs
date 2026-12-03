@@ -4,7 +4,7 @@ use crate::{
     ui,
     vault::Session,
 };
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use crossterm::{event::KeyCode, terminal};
 use std::{collections::BTreeMap, time::Duration};
 use unicode_width::UnicodeWidthStr;
@@ -117,7 +117,7 @@ fn render(
                 format!(
                     "{}  {}  {}  {}",
                     cell(&format!("{} {}", item.glyph(), item.name()), 20),
-                    cell(&item.username(), width.saturating_sub(58).min(48)),
+                    cell(item.username(items), width.saturating_sub(58).min(48)),
                     ui::color(
                         &cell(
                             if english && row.status == "已设置" {
@@ -713,6 +713,68 @@ fn use_field(store: &Store, item: &Item) -> Result<()> {
         store.session,
     )
 }
+pub fn account_form(
+    store: &Store,
+    title: &str,
+    preferred_source: Option<&str>,
+) -> Result<Option<String>> {
+    let items = store.items(store.identity)?;
+    ensure!(
+        !items
+            .iter()
+            .any(|item| item.category == "account" && item.key.eq_ignore_ascii_case(title)),
+        ui::text(
+            "已有同名账号，未覆盖，请在管理界面编辑",
+            "Account already exists; edit it in the manager"
+        )
+    );
+    let sources = items
+        .iter()
+        .filter(|item| crate::logins::source_type(item).is_some())
+        .collect::<Vec<_>>();
+    let source = if sources.is_empty() {
+        None
+    } else {
+        let mut choices = vec![ui::text("输入新的登录名", "Enter a new username").into()];
+        choices.extend(sources.iter().map(|item| {
+            format!(
+                "{} · {} · {}",
+                crate::logins::source_type(item).unwrap().label(),
+                item.path,
+                item.value
+            )
+        }));
+        let selected = preferred_source
+            .and_then(|path| sources.iter().position(|item| item.path == path))
+            .map_or(0, |i| i + 1);
+        let Some(i) = ui::choose_from(
+            ui::text("账号登录方式", "Account login method"),
+            &choices,
+            selected,
+        )?
+        else {
+            return Ok(None);
+        };
+        i.checked_sub(1).map(|i| sources[i].id.as_str())
+    };
+    let username = if source.is_none() {
+        let value = ui::input(ui::text(
+            "登录名 / 邮箱 / 手机号: ",
+            "Username / email / phone: ",
+        ))?;
+        if value.trim().is_empty() {
+            return Ok(None);
+        }
+        value
+    } else {
+        String::new()
+    };
+    let note = ui::input(ui::text("备注（可空）: ", "Note (optional): "))?;
+    store
+        .create_account(title, &username, &note, source)
+        .map(Some)
+}
+
 fn new_record(store: &Store) -> Result<()> {
     let Some(kind) = ui::choose(
         ui::text("新增", "New"),
@@ -735,6 +797,10 @@ fn new_record(store: &Store) -> Result<()> {
     if name.is_empty() {
         return Ok(());
     }
+    if kind == 0 {
+        account_form(store, &name, None)?;
+        return Ok(());
+    }
     if kind == 2 && store::sensitive(&name) {
         anyhow::bail!(ui::text(
             "机密请在条目内选择添加字段，使用受保护输入",
@@ -743,14 +809,11 @@ fn new_record(store: &Store) -> Result<()> {
     }
     let value = ui::input(if kind == 4 {
         ui::text("邮箱地址: ", "Email address: ")
-    } else if kind == 0 {
-        ui::text("登录名 / 邮箱 / 手机号: ", "Username / email / phone: ")
     } else {
         ui::text("内容: ", "Content: ")
     })?;
     let note = ui::input(ui::text("备注: ", "Note: "))?;
     match kind {
-        0 => store.create_account(&name, &value, &note)?,
         1 => store.put(store.identity, "contact", &name, &value, &note)?,
         4 => store.create_email(&name, &value, &note)?,
         2 => {
