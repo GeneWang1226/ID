@@ -328,45 +328,55 @@ pub fn settings(
     loop {
         let rows = vec![
             format!(
-                "同步交接        {}",
+                "{}        {}",
+                ui::text("同步交接", "Sync handoff"),
                 if cfg.enabled {
-                    "● 开  ○ 关"
+                    ui::text("● 开  ○ 关", "● On  ○ Off")
                 } else {
-                    "○ 开  ● 关"
+                    ui::text("○ 开  ● 关", "○ On  ● Off")
                 }
             ),
-            format!("本机接口        {}", cfg.api_url),
+            format!(
+                "{}        {}",
+                ui::text("本机接口", "Local endpoint"),
+                cfg.api_url
+            ),
             format!(
                 "API key         {}",
                 if key.is_some()
                     || config::read_secret(project, "SYNCTHING_API_KEY")?
                         .is_some_and(|v| !v.is_empty())
                 {
-                    "已设置"
+                    ui::text("已设置", "Set")
                 } else {
-                    "未设置"
+                    ui::text("未设置", "Not set")
                 }
             ),
             format!(
-                "同步文件夹      {}",
+                "{}      {}",
+                ui::text("同步文件夹", "Sync folder"),
                 if cfg.folder_id.is_empty() {
-                    "未选择"
+                    ui::text("未选择", "Not selected")
                 } else {
                     &cfg.folder_id
                 }
             ),
             format!(
-                "交接设备 / NAS  {}",
+                "{}  {}",
+                ui::text("交接设备 / NAS", "Handoff device / NAS"),
                 if cfg.peer_device.is_empty() {
-                    "未选择"
+                    ui::text("未选择", "Not selected")
                 } else {
                     &cfg.peer_device
                 }
             ),
-            "返回（随主设置保存）".into(),
+            ui::text("返回（随主设置保存）", "Back (saved with main settings)").into(),
         ];
         let choice = ui::choose_from(
-            "Syncthing 同步交接 · 连接当前设备的 Syncthing",
+            ui::text(
+                "Syncthing 同步交接 · 连接当前设备的 Syncthing",
+                "Syncthing handoff · connect to this device's Syncthing",
+            ),
             &rows,
             selected,
         )?;
@@ -376,14 +386,20 @@ pub fn settings(
         match choice {
             Some(0) => cfg.enabled = !cfg.enabled,
             Some(1) => {
-                let value = ui::input("本机 Syncthing 接口（Enter 保留）: ")?;
+                let value = ui::input(ui::text(
+                    "本机 Syncthing 接口（Enter 保留）: ",
+                    "Local Syncthing endpoint (Enter keeps current): ",
+                ))?;
                 if !value.is_empty() {
                     api_url(&value)?;
                     cfg.api_url = value;
                 }
             }
             Some(2) => {
-                let value = ui::secret("Syncthing API key（Enter 保留）: ")?;
+                let value = ui::secret(ui::text(
+                    "Syncthing API key（Enter 保留）: ",
+                    "Syncthing API key (Enter keeps current): ",
+                ))?;
                 if !value.is_empty() {
                     *key = Some(value);
                 }
@@ -429,12 +445,24 @@ pub fn settings(
                         }
                     })
                     .collect::<Vec<_>>();
-                ensure!(!labels.is_empty(), "没有可选的同步文件夹或其他设备");
+                ensure!(
+                    !labels.is_empty(),
+                    ui::text(
+                        "没有可选的同步文件夹或其他设备",
+                        "No selectable sync folders or peer devices"
+                    )
+                );
                 if let Some(index) = ui::choose(
                     if folders {
-                        "选择包含 identities 的本机同步文件夹"
+                        ui::text(
+                            "选择包含 identities 的本机同步文件夹",
+                            "Select the local sync folder containing identities",
+                        )
                     } else {
-                        "选择交接设备（通常为 NAS）"
+                        ui::text(
+                            "选择交接设备（通常为 NAS）",
+                            "Select the handoff device (usually a NAS)",
+                        )
                     },
                     &labels,
                 )? {

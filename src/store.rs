@@ -36,6 +36,9 @@ pub struct Item {
     pub attachments: Vec<String>,
     pub public_notes: bool,
     pub email: bool,
+    pub phone: bool,
+    pub login_links: Vec<crate::logins::LoginLink>,
+    pub login_links_valid: bool,
 }
 impl Item {
     pub fn group_path(&self) -> &str {
@@ -47,8 +50,20 @@ impl Item {
     pub fn name(&self) -> String {
         self.key.clone()
     }
-    pub fn username(&self) -> String {
-        self.value.clone()
+    pub fn username<'a>(&'a self, items: &'a [Item]) -> &'a str {
+        if !self.value.is_empty() {
+            return &self.value;
+        }
+        self.login_links
+            .iter()
+            .find_map(|link| {
+                items.iter().find(|source| {
+                    source.id == link.target_uuid
+                        && crate::logins::source_type(source) == Some(link.kind)
+                })
+            })
+            .map(|source| source.value.as_str())
+            .unwrap_or("")
     }
     pub fn title(&self) -> String {
         self.path.clone()
@@ -195,7 +210,14 @@ fn entry_kind<'a>(entry: &'a Node, path: &str, groups: &BTreeMap<String, String>
         "info" => "info",
         "event" => "event",
         "account" => "account",
+        "contact" => "contact",
         _ => match path.rsplit_once('/').map(|(parent, _)| parent) {
+            Some(parent)
+                if groups.get(parent).is_some_and(|k| k == "contact")
+                    || matches!(parent, "ID/联系人" | "ID/ID_contacts" | "ID_contacts") =>
+            {
+                "contact"
+            }
             Some(parent)
                 if groups.get(parent).is_some_and(|k| k == "info")
                     || matches!(
@@ -221,17 +243,45 @@ fn entry_kind<'a>(entry: &'a Node, path: &str, groups: &BTreeMap<String, String>
 }
 pub(crate) fn information_id(doc: &Document) -> Result<Option<String>> {
     let groups = group_roles(doc);
-    let found = doc
+    let info = doc
         .entries()
         .into_iter()
         .filter(|(path, e)| entry_kind(e, path, &groups) == "info")
+        .collect::<Vec<_>>();
+    let profiles = info
+        .iter()
+        .filter(|(_, e)| e.meta("ID.InfoType") == "profile")
         .map(|(_, e)| e.value("UUID").to_owned())
         .collect::<Vec<_>>();
     ensure!(
-        found.len() <= 1,
+        profiles.len() <= 1,
         "存在多个基础信息条目，请在 KeePassXC 中整理后重试"
     );
-    Ok(found.into_iter().next())
+    if let Some(id) = profiles.into_iter().next() {
+        return Ok(Some(id));
+    }
+    let legacy = info
+        .into_iter()
+        .filter(|(_, e)| e.meta("ID.InfoType").is_empty())
+        .map(|(_, e)| e.value("UUID").to_owned())
+        .collect::<Vec<_>>();
+    ensure!(
+        legacy.len() <= 1,
+        "存在多个基础信息条目，请在 KeePassXC 中整理后重试"
+    );
+    Ok(legacy.into_iter().next())
+}
+
+fn info_type(category: &str) -> Option<&'static str> {
+    Some(match category {
+        "id-info" => "profile",
+        "education" => "education",
+        "work" => "work",
+        "address" => "address",
+        "asset" | "vehicle" => "vehicle",
+        "health" => "health",
+        _ => return None,
+    })
 }
 pub(crate) fn snapshot(doc: &Document) -> Vec<Item> {
     let groups = group_roles(doc);
@@ -279,6 +329,12 @@ pub(crate) fn snapshot(doc: &Document) -> Vec<Item> {
                         .unwrap_or(EMAIL_FIELDS.len())
                 });
             }
+            let phone = kind == "contact"
+                && (e.meta("ID.ContactType") == "phone"
+                    || ["手机", "电话", "phone", "mobile"]
+                        .iter()
+                        .any(|key| title.to_lowercase().contains(key)));
+            let links = crate::logins::read(e);
             Item {
                 id: e.value("UUID").into(),
                 category: kind.into(),
@@ -308,12 +364,46 @@ pub(crate) fn snapshot(doc: &Document) -> Vec<Item> {
                     .collect(),
                 public_notes: e.meta("ID.PublicNotes") == "true",
                 email,
+                phone,
+                login_links_valid: links.is_ok(),
+                login_links: links.unwrap_or_default(),
             }
         })
         .collect::<Vec<_>>();
     items.sort_by(|a, b| (&a.category, &a.key).cmp(&(&b.category, &b.key)));
     items
 }
+fn create_account_document(
+    doc: &mut Document,
+    title: &str,
+    user: &str,
+    note: &str,
+    source: Option<&str>,
+) -> Result<String> {
+    ensure!(
+        !title.trim().is_empty() && !title.chars().any(char::is_control),
+        "条目标题无效"
+    );
+    ensure!(
+        item_category("account", title) == "account",
+        "请选择账号名称"
+    );
+    ensure!(
+        !user.trim().is_empty() || source.is_some(),
+        "请填写登录名或选择已有邮箱、手机号"
+    );
+    ensure!(doc.find_entry(title)?.is_none(), "已有同名条目，未覆盖");
+    let id = doc.add(title, "account", 1)?;
+    let entry = doc.entry_mut(&id)?;
+    entry.set_field("UserName", user.trim(), false);
+    entry.set_field("Notes", note, false);
+    entry.set_meta("ID.PublicNotes", "true");
+    if let Some(source) = source {
+        crate::logins::link(doc, &id, source)?;
+    }
+    Ok(id)
+}
+
 pub(crate) fn put_document(
     doc: &mut Document,
     category: &str,
@@ -331,7 +421,35 @@ pub(crate) fn put_document(
         matches!(category, "account" | "email") || !sensitive(key),
         "机密字段请在本地管理界面中录入"
     );
-    if matches!(category, "account" | "email") {
+    if category == "contact" {
+        let groups = group_roles(doc);
+        let id = doc
+            .entries()
+            .into_iter()
+            .find(|(path, entry)| {
+                entry_kind(entry, path, &groups) == "contact"
+                    && entry.field_value("Title").eq_ignore_ascii_case(key)
+            })
+            .map(|(_, entry)| entry.value("UUID").to_owned());
+        let id = match id {
+            Some(id) => id,
+            None => doc.add(key, "contact", 5)?,
+        };
+        crate::logins::confirm_source_change(doc, &id, value)?;
+        let entry = doc.entry_mut(&id)?;
+        ensure!(
+            entry.field("UserName").is_none_or(|n| !kdbx::protected(n)),
+            "受保护联系方式请在本地编辑"
+        );
+        ensure!(
+            entry.field("Notes").is_none_or(|n| !kdbx::protected(n)),
+            "受保护备注请在 KeePassXC 中编辑"
+        );
+        entry.set_field("UserName", value, false);
+        entry.set_field("Notes", note, false);
+        entry.set_meta("ID.PublicNotes", "true");
+        entry.touch();
+    } else if matches!(category, "account" | "email") {
         ensure!(!email || email_address(value), "邮箱地址无效");
         let id = match doc.find_entry(key)? {
             Some(id) => id,
@@ -368,9 +486,34 @@ pub(crate) fn put_document(
             doc.email(&id)?;
         }
     } else {
-        let id = match information_id(doc)? {
-            Some(id) => id,
-            None => doc.add("基础信息", "info", 9)?,
+        let id = if let Some(kind) = info_type(category) {
+            let existing = doc
+                .entries()
+                .into_iter()
+                .find(|(_, entry)| entry.meta("ID.InfoType") == kind)
+                .map(|(_, entry)| entry.value("UUID").to_owned());
+            match existing {
+                Some(id) => id,
+                None => {
+                    let title = match kind {
+                        "profile" => "身份档案",
+                        "education" => "教育经历",
+                        "work" => "工作经历",
+                        "address" => "地址信息",
+                        "vehicle" => "车辆信息",
+                        "health" => "健康信息",
+                        _ => "资料",
+                    };
+                    let id = doc.add(title, "info", 9)?;
+                    doc.entry_mut(&id)?.set_meta("ID.InfoType", kind);
+                    id
+                }
+            }
+        } else {
+            match information_id(doc)? {
+                Some(id) => id,
+                None => doc.add("身份档案", "info", 9)?,
+            }
         };
         let entry = doc.entry_mut(&id)?;
         ensure!(
@@ -427,11 +570,14 @@ impl<'a> Store<'a> {
         self.scope(identity)?;
         self.update(|d| put_document(d, category, key, value, note))
     }
-    pub fn create_account(&self, title: &str, user: &str, note: &str) -> Result<()> {
-        self.update(|d| {
-            ensure!(d.find_entry(title)?.is_none(), "已有同名条目，未覆盖");
-            put_document(d, "account", title, user, note)
-        })
+    pub fn create_account(
+        &self,
+        title: &str,
+        user: &str,
+        note: &str,
+        source: Option<&str>,
+    ) -> Result<String> {
+        self.update(|d| create_account_document(d, title, user, note, source))
     }
     pub fn create_email(&self, title: &str, user: &str, note: &str) -> Result<()> {
         self.update(|d| {
@@ -449,22 +595,126 @@ impl<'a> Store<'a> {
     pub fn organize(&self) -> Result<()> {
         let _lock = WriteLock::acquire(self.project, self.identity)?;
         let mut doc = Document::load(self.project, self.identity, self.session)?;
-        let count = doc.organize(self.identity)?;
+        let before = snapshot(&doc);
+        let groups = doc
+            .groups()
+            .into_iter()
+            .map(|(path, group)| (group.value("UUID").to_owned(), path))
+            .collect::<BTreeMap<_, _>>();
+        let language = crate::config::Config::load(self.project)?.ui.language;
+        let mut count = doc.initialize(self.identity, &language)?;
+        count += crate::logins::extract(&mut doc, |account, kind, value, matches| {
+            let labels = matches
+                .iter()
+                .map(|item| item.path.clone())
+                .collect::<Vec<_>>();
+            let title = format!("{} · {} · {value}", account.path, kind.label());
+            let i = ui::choose(&title, &labels)?.context("已取消整理，未保存")?;
+            Ok(matches[i].id.clone())
+        })?;
         if count == 0 {
-            println!("项目条目已归组，无需整理。");
+            println!(
+                "{}",
+                ui::text(
+                    "项目条目已归组，预设与登录关联已补齐，无需整理。",
+                    "Groups, presets and login links are up to date."
+                )
+            );
             return Ok(());
         }
+        println!("{}", ui::text("整理预览", "Organization preview"));
+        for (path, group) in doc.groups() {
+            if groups.get(group.value("UUID")) != Some(&path) {
+                println!(
+                    "  {} → {}",
+                    groups
+                        .get(group.value("UUID"))
+                        .map(String::as_str)
+                        .unwrap_or("+"),
+                    ui::clean(&path)
+                );
+            }
+        }
+        let after = snapshot(&doc);
+        for item in &after {
+            if let Some(old) = before.iter().find(|old| old.id == item.id) {
+                if old.path != item.path {
+                    println!("  {} → {}", ui::clean(&old.path), ui::clean(&item.path));
+                }
+                let added = item
+                    .fields
+                    .iter()
+                    .filter(|field| !old.fields.iter().any(|old| old.name == field.name))
+                    .map(|field| ui::clean(&field.name))
+                    .collect::<Vec<_>>();
+                if !added.is_empty() {
+                    println!(
+                        "  {} · {}: {}",
+                        ui::clean(&item.path),
+                        ui::text("补齐字段", "Add fields"),
+                        added.join(", ")
+                    );
+                }
+                for (label, value) in crate::logins::related_rows(item, &after) {
+                    if item.login_links != old.login_links {
+                        println!(
+                            "  {} · {label}: {}",
+                            ui::clean(&item.path),
+                            ui::clean(&value)
+                        );
+                    }
+                }
+            } else {
+                println!("  + {}", ui::clean(&item.path));
+            }
+        }
         if !ui::confirm(&format!(
-            "将整理 {count} 项项目资料到 ID/；基础信息统一到 ID/ID_info/{}，邮箱归入 ID/ID_emails。先留加密备份，保留 UUID、密码、附件和历史。",
-            self.identity
+            "{} {count} {}",
+            ui::text("将整理", "Apply"),
+            ui::text(
+                "项变更，按设置语言补齐预设及登录关联？先留加密备份，保留 UUID、密码、附件和历史。",
+                "changes using the configured language? An encrypted backup is kept; UUIDs, passwords, attachments and history are preserved."
+            )
         ))? {
             return Ok(());
         }
         doc.save(self.project, self.identity, self.session)?;
         println!(
-            "已整理 {count} 项项目资料，基础信息位于 ID/ID_info/{}。",
-            self.identity
+            "{} {count} {}",
+            ui::text("已整理", "Applied"),
+            ui::text("项项目资料。", "changes.")
         );
+        Ok(())
+    }
+    pub fn initialize(&self, language: &str) -> Result<()> {
+        ensure!(matches!(language, "en" | "zh-CN"), "不支持的 KDBX 语言");
+        let vault = identity::vault(self.project, self.identity)?;
+        self.session.unlock(&vault, true)?;
+        let _lock = WriteLock::acquire(self.project, self.identity)?;
+        let mut doc = Document::load(self.project, self.identity, self.session)?;
+        let count = doc.initialize(self.identity, language)?;
+        if count == 0 {
+            println!("KDBX 已是所选语言和 ID 结构，无需初始化。");
+            return Ok(());
+        }
+        let prompt = if language == "en" {
+            format!(
+                "Initialize ID groups and presets in English? This keeps existing values, passwords, attachments, and UUIDs. Changes: {count}."
+            )
+        } else {
+            format!(
+                "按中文初始化 ID 群组和个人信息预设？会保留已有值、密码、附件和 UUID。变更：{count} 项。"
+            )
+        };
+        if !ui::confirm(&prompt)? {
+            return Ok(());
+        }
+        doc.save(self.project, self.identity, self.session)?;
+        if language == "en" {
+            println!("Initialized ID groups and presets in English.");
+        } else {
+            println!("已按中文初始化 ID 群组和个人信息预设。");
+        }
         Ok(())
     }
     pub fn batch(
@@ -519,6 +769,13 @@ impl<'a> Store<'a> {
             "此标准字段请用对应操作编辑"
         );
         self.update(|d| {
+            if key == "UserName" {
+                if secret {
+                    crate::logins::require_unreferenced(d, id)?;
+                } else {
+                    crate::logins::confirm_source_change(d, id, value)?;
+                }
+            }
             let e = d.entry_mut(id)?;
             ensure!(
                 secret || e.field(key).is_none_or(|n| !kdbx::protected(n)),
@@ -547,6 +804,9 @@ impl<'a> Store<'a> {
         self.session
             .unlock(&identity::vault(self.project, identity)?, true)?;
         self.update(|d| {
+            if key == "UserName" {
+                crate::logins::require_unreferenced(d, id)?;
+            }
             let e = d.entry_mut(id)?;
             ensure!(e.field(key).is_some(), "字段不存在");
             e.remove_field(key);
@@ -564,6 +824,7 @@ impl<'a> Store<'a> {
         self.session
             .unlock(&identity::vault(self.project, identity)?, true)?;
         self.update(|d| {
+            crate::logins::require_unreferenced(d, id)?;
             d.entry_mut(id)?;
             let path = d
                 .entries()
@@ -753,6 +1014,9 @@ pub fn write_password(
         Some(id) => id,
         None => doc.add(&title, "account", 0)?,
     };
+    if let Some(user) = &user {
+        crate::logins::confirm_source_change(&doc, &id, user)?;
+    }
     let entry = doc.entry_mut(&id)?;
     if let Some(user) = user {
         entry.set_field("UserName", &user, false);
@@ -781,6 +1045,7 @@ pub fn category_label(category: &str) -> &str {
         "health" => "健康",
         "finance" => "财务",
         "asset" => "资产",
+        "vehicle" => "车辆",
         _ => category,
     }
 }
@@ -918,13 +1183,14 @@ impl Record {
             self.item.group_path(),
             match self.kind() {
                 "info" => "基础信息",
+                "contact" => "联系方式",
                 "event" => "事件",
                 _ if self.item.email => "邮箱与密码",
                 _ => "账号与密码",
             }
         )
     }
-    pub fn details(&self, _items: &[Item]) -> Vec<(String, String)> {
+    pub fn details(&self, items: &[Item]) -> Vec<(String, String)> {
         let i = &self.item;
         let mut fields = vec![
             ("条目".into(), i.key.clone()),
@@ -940,6 +1206,10 @@ impl Record {
         if !i.note.is_empty() {
             fields.push(("备注".into(), i.note.clone()));
         }
+        if i.category == "contact" {
+            fields.push((ui::text("内容", "Value").into(), i.value.clone()));
+        }
+        fields.extend(crate::logins::related_rows(i, items));
         for f in &i.fields {
             let label = if f.category.is_empty() {
                 f.name.clone()
@@ -983,6 +1253,7 @@ pub fn records(
         .iter()
         .filter(|i| match view {
             "account" => i.category == "account" && !i.email,
+            "contact" => i.category == "contact",
             "email" => i.category == "account" && i.email,
             "password" => i.category == "account" && i.password_set,
             "info" => i.category == "info",
@@ -1032,12 +1303,72 @@ pub fn write_lock(project: &Project, identity: &str) -> Result<impl Sized> {
 mod tests {
     use super::*;
     #[test]
+    fn account_can_start_with_a_login_source_and_add_a_username_later() {
+        let mut doc = Document {
+            root: kdbx::parse(
+                b"<KeePassFile><Root><Group><Name>Root</Name></Group></Root></KeePassFile>",
+            )
+            .unwrap(),
+            fingerprint: [0; 32],
+            deletions: vec![],
+            original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
+        };
+        let mail = crate::logins::create_source(
+            &mut doc,
+            crate::logins::LoginType::Email,
+            "me@example.com",
+        )
+        .unwrap();
+        doc.entry_mut(&mail)
+            .unwrap()
+            .set_field("Password", "synthetic-mail-password", true);
+        assert!(create_account_document(&mut doc, "Empty", "", "", None).is_err());
+        let id = create_account_document(&mut doc, "Vercel", "", "Website", Some(&mail)).unwrap();
+        assert!(create_account_document(&mut doc, "vercel", "other", "", None).is_err());
+        let items = snapshot(&doc);
+        let account = items.iter().find(|item| item.id == id).unwrap();
+        assert_eq!(account.username(&items), "me@example.com");
+        assert_eq!(account.value, "");
+        assert!(!account.password_set && !account.email);
+        assert_eq!(account.login_links[0].target_uuid, mail);
+        doc.entry_mut(&id)
+            .unwrap()
+            .set_field("UserName", "my-username", false);
+        let items = snapshot(&doc);
+        let account = items.iter().find(|item| item.id == id).unwrap();
+        assert_eq!(account.username(&items), "my-username");
+        assert_eq!(account.login_links.len(), 1);
+        doc.entry_mut(&mail)
+            .unwrap()
+            .set_field("UserName", "secret@example.com", true);
+        doc.entry_mut(&id).unwrap().set_field("UserName", "", false);
+        let items = snapshot(&doc);
+        assert_eq!(
+            items
+                .iter()
+                .find(|item| item.id == id)
+                .unwrap()
+                .username(&items),
+            ""
+        );
+        assert!(create_account_document(&mut doc, "Invalid source", "", "", Some(&mail)).is_err());
+        assert_eq!(
+            doc.entry_mut(&mail).unwrap().field_value("Password"),
+            "synthetic-mail-password"
+        );
+    }
+
+    #[test]
     fn email_group_presets_preserve_secrets_and_do_not_classify_login_addresses() {
         let mut doc = Document {
             root: kdbx::parse(b"<KeePassFile><Root><Group/></Root></KeePassFile>").unwrap(),
             fingerprint: [0; 32],
             deletions: Vec::new(),
             original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
         };
         put_document(&mut doc, "account", "GitHub", "tester@example.com", "").unwrap();
         put_document(&mut doc, "email", "Proton", "tester@example.com", "Mailbox").unwrap();
@@ -1086,6 +1417,8 @@ mod tests {
             fingerprint: [0; 32],
             deletions: Vec::new(),
             original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
         };
         let i = &snapshot(&d)[0];
         assert!(i.password_set);
@@ -1100,6 +1433,8 @@ mod tests {
             fingerprint: [0; 32],
             deletions: Vec::new(),
             original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
         };
         put_document(&mut d, "id-info", "姓名", "Synthetic", "备注").unwrap();
         put_document(&mut d, "account", "电话号码", "1234", "").unwrap();
@@ -1107,13 +1442,21 @@ mod tests {
         let error = put_document(&mut d, "account", "GitHub", "new-user", "").unwrap_err();
         assert!(error.to_string().contains("未覆盖"));
         let items = snapshot(&d);
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[1].fields.len(), 2);
+        assert_eq!(items.len(), 3);
+        assert_eq!(
+            items
+                .iter()
+                .find(|i| i.category == "info")
+                .unwrap()
+                .fields
+                .len(),
+            1
+        );
         assert_eq!(items[0].value, "user");
         assert!(put_document(&mut d, "info", "api key", "secret", "").is_err());
         assert_eq!(infer_title("查一下我的github密码"), "github密码");
         put_document(&mut d, "account", "1Password", "public-login", "").unwrap();
-        let info = d.find_entry("基础信息").unwrap().unwrap();
+        let info = d.find_entry("身份档案").unwrap().unwrap();
         d.entry_mut(&info)
             .unwrap()
             .set_field("隐藏属性", "original", true);
@@ -1125,11 +1468,11 @@ mod tests {
     }
     #[test]
     fn information_namespace_does_not_claim_another_groups_entry() {
-        let mut doc=Document{root:kdbx::parse("<KeePassFile><Root><Group><UUID>root</UUID><Group><UUID>work</UUID><Name>Work</Name><Entry><UUID>external</UUID><String><Key>Title</Key><Value>基础信息</Value></String><String><Key>UserName</Key><Value>original</Value></String></Entry></Group></Group></Root></KeePassFile>".as_bytes()).unwrap(),fingerprint:[0;32],deletions:Vec::new(),original_paths:Default::default()};
+        let mut doc=Document{root:kdbx::parse("<KeePassFile><Root><Group><UUID>root</UUID><Group><UUID>work</UUID><Name>Work</Name><Entry><UUID>external</UUID><String><Key>Title</Key><Value>基础信息</Value></String><String><Key>UserName</Key><Value>original</Value></String></Entry></Group></Group></Root></KeePassFile>".as_bytes()).unwrap(),fingerprint:[0;32],deletions:Vec::new(),original_paths:Default::default(),original_root_uuid:None,original_root_name:None};
         put_document(&mut doc, "id-info", "姓名", "Synthetic", "").unwrap();
         let information = information_id(&doc).unwrap().unwrap();
         assert_ne!(information, "external");
-        assert!(doc.find_path("ID/ID_info/基础信息").unwrap().is_some());
+        assert!(doc.find_path("ID/ID_info/身份档案").unwrap().is_some());
         let outside = doc.entry_mut("external").unwrap();
         assert_eq!(outside.field_value("UserName"), "original");
         assert!(outside.field("姓名").is_none());

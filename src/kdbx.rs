@@ -111,9 +111,9 @@ impl Node {
         }
     }
     pub fn touch(&mut self) {
-        let old = self.child("Times").and_then(|t| {
-            chrono::DateTime::parse_from_rfc3339(t.value("LastModificationTime")).ok()
-        });
+        let old = self
+            .child("Times")
+            .and_then(|t| parse_time(t.value("LastModificationTime")));
         let mut time = chrono::Utc::now();
         if let Some(old) = old {
             time = time.max(old.with_timezone(&chrono::Utc) + chrono::Duration::seconds(1));
@@ -129,7 +129,7 @@ impl Node {
     fn relocate(&mut self) -> Result<()> {
         let old = self
             .child("Times")
-            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t.value("LocationChanged")).ok());
+            .and_then(|t| parse_time(t.value("LocationChanged")));
         self.touch();
         let times = self.child_mut("Times").unwrap();
         let mut changed =
@@ -143,6 +143,17 @@ impl Node {
         times.set("LocationChanged", &changed);
         Ok(())
     }
+}
+
+fn parse_time(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|time| time.with_timezone(&chrono::Utc))
+        .or_else(|| {
+            let bytes: [u8; 8] = STANDARD.decode(value).ok()?.try_into().ok()?;
+            let seconds = i64::from_le_bytes(bytes).checked_sub(62_135_596_800)?;
+            chrono::DateTime::from_timestamp(seconds, 0)
+        })
 }
 
 pub(crate) fn protected(node: &Node) -> bool {
@@ -174,11 +185,274 @@ fn new_group(name: &str, icon: u32) -> Node {
     group
 }
 
+fn preset_list(english: bool) -> &'static [Preset] {
+    if english { PRESETS_EN } else { PRESETS_ZH }
+}
+
+fn profile_fields(english: bool) -> &'static [&'static str] {
+    if english { PROFILE_EN } else { PROFILE_ZH }
+}
+
+fn contact_titles(english: bool) -> &'static [&'static str] {
+    if english { CONTACTS_EN } else { CONTACTS_ZH }
+}
+
+fn translate_field(kind: &str, value: &str, target_english: bool) -> Option<&'static str> {
+    let (zh, en) = if kind == "profile" {
+        (PROFILE_ZH, PROFILE_EN)
+    } else {
+        let zh = PRESETS_ZH.iter().find(|preset| preset.kind == kind)?;
+        let en = PRESETS_EN.iter().find(|preset| preset.kind == kind)?;
+        (zh.fields, en.fields)
+    };
+    if target_english {
+        zh.iter()
+            .position(|key| *key == value)
+            .map(|index| en[index])
+    } else {
+        en.iter()
+            .position(|key| *key == value)
+            .map(|index| zh[index])
+    }
+}
+
+fn translate_contact(value: &str, target_english: bool) -> Option<&'static str> {
+    let (zh, en) = (CONTACTS_ZH, CONTACTS_EN);
+    if target_english {
+        zh.iter()
+            .position(|title| *title == value)
+            .map(|index| en[index])
+    } else {
+        en.iter()
+            .position(|title| *title == value)
+            .map(|index| zh[index])
+    }
+}
+
+fn default_protected(key: &str) -> bool {
+    matches!(
+        key,
+        "VIN"
+            | "车牌号"
+            | "License plate"
+            | "过敏史"
+            | "Allergies"
+            | "保险信息"
+            | "Insurance"
+            | "用药说明"
+            | "Medication"
+            | "证件号码"
+            | "Document number"
+    )
+}
+
+fn rename_field(entry: &mut Node, old: &str, new: &str) -> Result<bool> {
+    if old == new || old == "Notes" || new == "Notes" || entry.field(old).is_none() {
+        return Ok(false);
+    }
+    ensure!(entry.field(new).is_none(), "语言迁移目标字段重名，原库保留");
+    let category = entry.meta(&format!("ID.Category:{old}")).to_owned();
+    let note = entry.meta(&format!("ID.Note:{old}")).to_owned();
+    if let Some(field) = entry
+        .children
+        .iter_mut()
+        .find(|node| node.name == "String" && node.value("Key") == old)
+    {
+        field.child_mut("Key").unwrap().text = Zeroizing::new(new.into());
+    }
+    if !category.is_empty() {
+        entry.set_meta(&format!("ID.Category:{new}"), &category);
+        entry.set_meta(&format!("ID.Category:{old}"), "");
+    }
+    if !note.is_empty() {
+        entry.set_meta(&format!("ID.Note:{new}"), &note);
+        entry.set_meta(&format!("ID.Note:{old}"), "");
+    }
+    if entry.meta("ID.IdentityNameField") == old {
+        entry.set_meta("ID.IdentityNameField", new);
+    }
+    Ok(true)
+}
+
 const PROJECT_ROOT: &str = "ID";
 const INFO_GROUP: &str = "ID_info";
+const CONTACT_GROUP: &str = "ID_contacts";
 const ACCOUNT_GROUP: &str = "ID_account";
 const EMAIL_GROUP: &str = "ID_emails";
 const EVENT_GROUP: &str = "ID_events";
+
+struct Preset {
+    title: &'static str,
+    kind: &'static str,
+    fields: &'static [&'static str],
+}
+
+const PROFILE_ZH: &[&str] = &[
+    "身份名",
+    "姓名",
+    "英文名",
+    "昵称",
+    "生日",
+    "国籍",
+    "证件类型",
+    "证件号码",
+    "常住城市",
+    "时区",
+    "个人备注",
+];
+const PROFILE_EN: &[&str] = &[
+    "Identity name",
+    "Name",
+    "English name",
+    "Nickname",
+    "Birthday",
+    "Nationality",
+    "Document type",
+    "Document number",
+    "City",
+    "Time zone",
+    "Personal notes",
+];
+const PRESETS_ZH: &[Preset] = &[
+    Preset {
+        title: "教育经历",
+        kind: "education",
+        fields: &[
+            "学校",
+            "学历",
+            "专业",
+            "开始时间",
+            "结束时间",
+            "所在地",
+            "备注",
+        ],
+    },
+    Preset {
+        title: "工作经历",
+        kind: "work",
+        fields: &[
+            "公司",
+            "职位",
+            "部门",
+            "开始时间",
+            "结束时间",
+            "所在地",
+            "备注",
+        ],
+    },
+    Preset {
+        title: "地址信息",
+        kind: "address",
+        fields: &[
+            "地址类型",
+            "国家/地区",
+            "省/州",
+            "城市",
+            "详细地址",
+            "邮编",
+            "备注",
+        ],
+    },
+    Preset {
+        title: "车辆信息",
+        kind: "vehicle",
+        fields: &[
+            "品牌",
+            "型号",
+            "车牌号",
+            "VIN",
+            "购买日期",
+            "保险到期",
+            "备注",
+        ],
+    },
+    Preset {
+        title: "健康信息",
+        kind: "health",
+        fields: &[
+            "血型",
+            "过敏史",
+            "紧急联系人",
+            "备注",
+            "医疗备注",
+            "保险信息",
+            "用药说明",
+        ],
+    },
+];
+const PRESETS_EN: &[Preset] = &[
+    Preset {
+        title: "Education",
+        kind: "education",
+        fields: &[
+            "School",
+            "Degree",
+            "Major",
+            "Start date",
+            "End date",
+            "Location",
+            "Notes",
+        ],
+    },
+    Preset {
+        title: "Work history",
+        kind: "work",
+        fields: &[
+            "Company",
+            "Role",
+            "Department",
+            "Start date",
+            "End date",
+            "Location",
+            "Notes",
+        ],
+    },
+    Preset {
+        title: "Address",
+        kind: "address",
+        fields: &[
+            "Type",
+            "Country/region",
+            "State/province",
+            "City",
+            "Address",
+            "Postal code",
+            "Notes",
+        ],
+    },
+    Preset {
+        title: "Vehicle",
+        kind: "vehicle",
+        fields: &[
+            "Make",
+            "Model",
+            "License plate",
+            "VIN",
+            "Purchase date",
+            "Insurance expiry",
+            "Notes",
+        ],
+    },
+    Preset {
+        title: "Health",
+        kind: "health",
+        fields: &[
+            "Blood type",
+            "Allergies",
+            "Emergency contact",
+            "Notes",
+            "Medical notes",
+            "Insurance",
+            "Medication",
+        ],
+    },
+];
+const CONTACTS_ZH: &[&str] = &["手机号码 · 主", "手机号码 · 工作", "手机号码 · 备用"];
+const CONTACTS_EN: &[&str] = &[
+    "Phone number · primary",
+    "Phone number · work",
+    "Phone number · backup",
+];
 
 #[cfg(target_os = "linux")]
 fn xml_input(xml: &[u8]) -> Result<(fs::File, PathBuf)> {
@@ -194,10 +468,15 @@ fn xml_input(xml: &[u8]) -> Result<(fs::File, PathBuf)> {
     Ok((memory, input))
 }
 
-pub(crate) fn create(path: &Path, name: &str, password: &crate::vault::Secret) -> Result<()> {
+pub(crate) fn create(
+    path: &Path,
+    name: &str,
+    password: &crate::vault::Secret,
+    language: &str,
+) -> Result<()> {
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (path, name, password);
+        let _ = (path, name, password, language);
         anyhow::bail!("当前平台尚不支持安全初始化，请在 Linux 创建密码库");
     }
     #[cfg(target_os = "linux")]
@@ -211,20 +490,16 @@ pub(crate) fn create(path: &Path, name: &str, password: &crate::vault::Secret) -
             fingerprint: [0; 32],
             deletions: Vec::new(),
             original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
         };
-        let mut container = new_group("Root", 48);
         let mut root = new_group(PROJECT_ROOT, 48);
         root.set_meta("ID.Group", "root");
-        let mut info = new_group(INFO_GROUP, 9);
-        info.set_meta("ID.Group", "info");
-        root.children.push(info);
-        container.children.push(root);
-        doc.root.child_mut("Root").unwrap().children.push(container);
-        let id = doc.add(name, "info", 9)?;
-        let entry = doc.entry_mut(&id)?;
-        entry.set_field("身份名", name, false);
-        entry.set_meta("ID.Category:身份名", "id-info");
-        entry.touch();
+        doc.root.child_mut("Root").unwrap().children.push(root);
+        doc.initialize(name, language)?;
+        let id = crate::store::information_id(&doc)?.context("基础信息不存在")?;
+        let profile_title = doc.entry_mut(&id)?.field_value("Title").to_owned();
+        let profile_fields = profile_fields(language == "en");
         let xml = serialize(&doc.root)?;
         let (_memory, input) = xml_input(&xml)?;
         let temporary = tempfile::Builder::new()
@@ -245,22 +520,34 @@ pub(crate) fn create(path: &Path, name: &str, password: &crate::vault::Secret) -
             fingerprint: [0; 32],
             deletions: Vec::new(),
             original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
         };
         let entries = actual.entries();
         ensure!(
-            entries.len() == 1
-                && entries[0].0 == format!("{PROJECT_ROOT}/{INFO_GROUP}/{name}")
-                && entries[0].1.value("UUID") == id
-                && entries[0].1.meta("ID.Kind") == "info"
-                && entries[0].1.field_value("身份名") == name
-                && entries[0].1.field_value("Password").is_empty()
+            entries.iter().any(|(path, entry)| {
+                path == &format!("{PROJECT_ROOT}/{INFO_GROUP}/{profile_title}")
+                    && entry.value("UUID") == id
+                    && entry.meta("ID.InfoType") == "profile"
+                    && entry.field_value(profile_fields[0]) == name
+                    && entry.field(profile_fields[7]).is_some_and(protected)
+            }) && entries.iter().any(|(_, e)| e.meta("ID.Kind") == "info")
+                && entries
+                    .iter()
+                    .filter(|(_, e)| e.meta("ID.Kind") == "info")
+                    .count()
+                    == 6
                 && actual.groups().iter().any(|(p, g)| {
                     p == &format!("{PROJECT_ROOT}/{INFO_GROUP}") && g.meta("ID.Group") == "info"
                 })
                 && actual
                     .groups()
                     .iter()
-                    .any(|(p, g)| { p == PROJECT_ROOT && g.meta("ID.Group") == "root" }),
+                    .any(|(p, g)| p == PROJECT_ROOT && g.meta("ID.Group") == "root")
+                && actual.groups().iter().any(|(p, g)| {
+                    p == &format!("{PROJECT_ROOT}/{CONTACT_GROUP}")
+                        && g.meta("ID.Group") == "contact"
+                }),
             "新库初始化校验失败，未发布密码库"
         );
         fs::File::open(&staged)?.sync_all()?;
@@ -381,6 +668,8 @@ pub(crate) struct Document {
     pub fingerprint: [u8; 32],
     pub deletions: Vec<String>,
     pub original_paths: std::collections::BTreeMap<String, String>,
+    pub original_root_uuid: Option<String>,
+    pub original_root_name: Option<String>,
 }
 pub(crate) fn fingerprint(path: &Path) -> Result<[u8; 32]> {
     let mut input = fs::File::open(path)?;
@@ -426,6 +715,42 @@ impl Document {
             .context("密码库缺少根分组")
     }
 
+    fn promote_root(&mut self, uuid: &str) -> Result<()> {
+        fn remove(group: &mut Node, uuid: &str) -> Option<Node> {
+            if let Some(index) = group
+                .children
+                .iter()
+                .position(|node| node.name == "Group" && node.value("UUID") == uuid)
+            {
+                return Some(group.children.remove(index));
+            }
+            for child in group.children.iter_mut().filter(|n| n.name == "Group") {
+                if let Some(found) = remove(child, uuid) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        let root = self.root.child_mut("Root").context("密码库缺少根容器")?;
+        let container = root
+            .children
+            .iter_mut()
+            .find(|n| n.name == "Group")
+            .context("密码库缺少根分组")?;
+        let mut project = remove(container, uuid).context("ID 根分组不存在")?;
+        for child in std::mem::take(&mut container.children) {
+            if matches!(child.name.as_str(), "Group" | "Entry") {
+                project.children.push(child);
+            }
+        }
+        project.set("Name", PROJECT_ROOT);
+        project.set_meta("ID.Group", "root");
+        project.relocate()?;
+        root.children.clear();
+        root.children.push(project);
+        Ok(())
+    }
+
     fn group_selection(&self, role: &str, names: &[&str]) -> Result<Option<(String, String)>> {
         let marked = self
             .groups()
@@ -455,6 +780,16 @@ impl Document {
 
     fn canonical_root(&mut self) -> Result<(String, bool)> {
         let selected = self.group_selection("root", &[PROJECT_ROOT, "Passwords/ID"])?;
+        let actual_uuid = self.root_container_mut()?.value("UUID").to_owned();
+        if self.root_container_mut()?.value("Name") == PROJECT_ROOT {
+            let root = self.root_container_mut()?;
+            let changed = root.meta("ID.Group") != "root";
+            if changed {
+                root.set_meta("ID.Group", "root");
+                root.touch();
+            }
+            return Ok((actual_uuid, changed));
+        }
         let (uuid, mut changed) = if let Some((path, uuid)) = selected {
             ensure!(
                 self.groups()
@@ -464,15 +799,29 @@ impl Document {
                         || group.meta("ID.Group") == "root"),
                 "ID 目标群组已用于其他资料，原库保留"
             );
-            (uuid, path != PROJECT_ROOT)
+            let is_actual_root = uuid == actual_uuid;
+            if path != PROJECT_ROOT || !is_actual_root {
+                self.promote_root(&uuid)?;
+            }
+            (uuid, path != PROJECT_ROOT || !is_actual_root)
         } else {
-            let mut root = new_group(PROJECT_ROOT, 48);
+            let root = self.root_container_mut()?;
+            if root.value("UUID").is_empty() {
+                root.set("UUID", &STANDARD.encode(rand::random::<[u8; 16]>()));
+            }
+            root.set("Name", PROJECT_ROOT);
+            root.set("IconID", "48");
             root.set_meta("ID.Group", "root");
+            root.touch();
             let uuid = root.value("UUID").to_owned();
-            self.root_container_mut()?.children.push(root);
             (uuid, true)
         };
-        if changed {
+        let at_root = self
+            .groups()
+            .into_iter()
+            .find(|(_, group)| group.value("UUID") == uuid)
+            .is_some_and(|(path, _)| path == PROJECT_ROOT);
+        if changed && !at_root {
             let mut root = self.take("Group", &uuid)?;
             root.set("Name", PROJECT_ROOT);
             root.set_meta("ID.Group", "root");
@@ -568,6 +917,18 @@ impl Document {
             &["ID/账号", "ID/Accounts", "Passwords/ID/账号"],
             48,
         )?;
+        let (_, contact_changed) = self.canonical_child(
+            &root,
+            "contact",
+            CONTACT_GROUP,
+            &[
+                "ID/联系人",
+                "Passwords/ID/联系人",
+                "ID_contacts",
+                "Passwords/ID_contacts",
+            ],
+            5,
+        )?;
         let (_, event_changed) = self.canonical_child(
             &root,
             "event",
@@ -587,9 +948,22 @@ impl Document {
             ],
             19,
         )?;
-        let mut changed =
-            root_changed || info_changed || account_changed || event_changed || email_changed;
-        let target = format!("{PROJECT_ROOT}/{INFO_GROUP}/{identity}");
+        let mut changed = root_changed
+            || info_changed
+            || account_changed
+            || contact_changed
+            || event_changed
+            || email_changed;
+        let info_title = info.as_ref().and_then(|id| {
+            self.entries()
+                .into_iter()
+                .find(|(_, entry)| entry.value("UUID") == id)
+                .map(|(_, entry)| entry.field_value("Title").to_owned())
+        });
+        let target = info_title
+            .filter(|title| !title.is_empty() && title != identity && title != "基础信息")
+            .map(|title| format!("{PROJECT_ROOT}/{INFO_GROUP}/{title}"))
+            .unwrap_or_else(|| format!("{PROJECT_ROOT}/{INFO_GROUP}/身份档案"));
         let at_target = self.find_path(&target)?;
         ensure!(
             at_target.is_none() || at_target == info,
@@ -599,7 +973,7 @@ impl Document {
             Some(id) => id,
             None => {
                 changed = true;
-                self.add(identity, "info", 9)?
+                self.add("身份档案", "info", 9)?
             }
         };
         let current = self
@@ -611,7 +985,7 @@ impl Document {
         if current != target {
             let mut entry = self.take("Entry", &id)?;
             let protected_title = entry.field("Title").is_some_and(protected);
-            entry.set_field("Title", identity, protected_title);
+            entry.set_field("Title", "身份档案", protected_title);
             entry.relocate()?;
             self.group_mut(&info_group)?.children.push(entry);
             changed = true;
@@ -622,9 +996,20 @@ impl Document {
             entry.touch();
             changed = true;
         }
-        if entry.field("身份名").is_none() {
-            entry.set_field("身份名", identity, false);
-            entry.set_meta("ID.Category:身份名", "id-info");
+        if entry.meta("ID.InfoType").is_empty() {
+            entry.set_meta("ID.InfoType", "profile");
+            entry.touch();
+            changed = true;
+        }
+        let identity_field = if entry.meta("ID.IdentityNameField").is_empty() {
+            "身份名".to_owned()
+        } else {
+            entry.meta("ID.IdentityNameField").to_owned()
+        };
+        if entry.field(&identity_field).is_none() {
+            entry.set_field(&identity_field, identity, false);
+            entry.set_meta(&format!("ID.Category:{identity_field}"), "id-info");
+            entry.set_meta("ID.IdentityNameField", &identity_field);
             entry.touch();
             changed = true;
         }
@@ -676,6 +1061,163 @@ impl Document {
             count += usize::from(self.email(&id)?);
         }
         Ok(count)
+    }
+
+    pub fn initialize(&mut self, identity: &str, language: &str) -> Result<usize> {
+        ensure!(matches!(language, "en" | "zh-CN"), "不支持的 KDBX 语言");
+        let english = language == "en";
+        let mut changed = self.organize(identity)?;
+        let root_id = self
+            .groups()
+            .into_iter()
+            .find(|(path, group)| path == PROJECT_ROOT && group.meta("ID.Group") == "root")
+            .map(|(_, group)| group.value("UUID").to_owned())
+            .context("ID 根分组不存在")?;
+        let root = self.group_mut(&root_id)?;
+        if root.meta("ID.Language") != language {
+            root.set_meta("ID.Language", language);
+            root.touch();
+            changed += 1;
+        }
+
+        let profile_id = crate::store::information_id(self)?.context("基础信息不存在")?;
+        let profile_title = if english {
+            "Identity profile"
+        } else {
+            "身份档案"
+        };
+        let current_title = self.entry_mut(&profile_id)?.field_value("Title").to_owned();
+        if matches!(
+            current_title.as_str(),
+            "身份档案" | "Identity profile" | "基础信息"
+        ) || current_title == identity
+        {
+            changed += self.rename_title(&profile_id, profile_title)?;
+        }
+        {
+            let before = changed;
+            let entry = self.entry_mut(&profile_id)?;
+            entry.set_meta("ID.InfoType", "profile");
+            let fields = profile_fields(english);
+            for desired in fields {
+                if let Some(old) = translate_field("profile", desired, !english)
+                    && rename_field(entry, old, desired)?
+                {
+                    changed += 1;
+                }
+                if entry.field(desired).is_none() {
+                    let value = if *desired == fields[0] { identity } else { "" };
+                    entry.set_field(desired, value, default_protected(desired));
+                    entry.set_meta(&format!("ID.Category:{desired}"), "id-info");
+                    changed += 1;
+                }
+            }
+            entry.set_meta("ID.IdentityNameField", fields[0]);
+            if changed > before {
+                entry.touch();
+            }
+        }
+
+        for preset in preset_list(english) {
+            let id = self
+                .entries()
+                .into_iter()
+                .find(|(_, entry)| entry.meta("ID.InfoType") == preset.kind)
+                .map(|(_, entry)| entry.value("UUID").to_owned());
+            let id = match id {
+                Some(id) => id,
+                None => {
+                    changed += 1;
+                    self.add(preset.title, "info", 9)?
+                }
+            };
+            let current = self.entry_mut(&id)?.field_value("Title").to_owned();
+            if PRESETS_ZH
+                .iter()
+                .chain(PRESETS_EN)
+                .any(|known| known.kind == preset.kind && known.title == current)
+            {
+                changed += self.rename_title(&id, preset.title)?;
+            }
+            let before = changed;
+            let entry = self.entry_mut(&id)?;
+            entry.set_meta("ID.InfoType", preset.kind);
+            for desired in preset.fields {
+                if let Some(old) = translate_field(preset.kind, desired, !english)
+                    && rename_field(entry, old, desired)?
+                {
+                    changed += 1;
+                }
+                if entry.field(desired).is_none() {
+                    entry.set_field(desired, "", default_protected(desired));
+                    entry.set_meta(&format!("ID.Category:{desired}"), preset.kind);
+                    changed += 1;
+                }
+            }
+            if changed > before {
+                entry.touch();
+            }
+        }
+
+        for title in contact_titles(english) {
+            let old_title = if english {
+                translate_contact(title, false)
+            } else {
+                translate_contact(title, true)
+            };
+            let id = self
+                .entries()
+                .into_iter()
+                .find(|(_, entry)| {
+                    (entry.meta("ID.ContactType") == "phone" || entry.meta("ID.Kind") == "contact")
+                        && (entry.field_value("Title") == *title
+                            || old_title.is_some_and(|old| entry.field_value("Title") == old))
+                })
+                .map(|(_, entry)| entry.value("UUID").to_owned());
+            let id = match id {
+                Some(id) => id,
+                None => {
+                    changed += 1;
+                    self.add(title, "contact", 5)?
+                }
+            };
+            changed += self.rename_title(&id, title)?;
+            let entry = self.entry_mut(&id)?;
+            if entry.meta("ID.ContactType") != "phone" {
+                entry.set_meta("ID.ContactType", "phone");
+                entry.touch();
+                changed += 1;
+            }
+        }
+        Ok(changed)
+    }
+
+    fn rename_title(&mut self, id: &str, title: &str) -> Result<usize> {
+        let (current, parent) = self
+            .entries()
+            .into_iter()
+            .find(|(_, entry)| entry.value("UUID") == id)
+            .map(|(path, entry)| {
+                (
+                    entry.field_value("Title").to_owned(),
+                    path.rsplit_once('/').map(|(parent, _)| parent.to_owned()),
+                )
+            })
+            .context("条目不存在")?;
+        if current == title {
+            return Ok(0);
+        }
+        let target = parent
+            .map(|parent| format!("{parent}/{title}"))
+            .unwrap_or_else(|| title.to_owned());
+        if let Some(existing) = self.find_path(&target)? {
+            ensure!(existing == id, "语言迁移目标条目重名，原库保留");
+        }
+        let entry = self.entry_mut(id)?;
+        let protected_title = entry.field("Title").is_some_and(protected);
+        entry.set_field("Title", title, protected_title);
+        entry.touch();
+        Ok(1)
     }
     pub fn email(&mut self, id: &str) -> Result<bool> {
         let entry = self.entry_mut(id)?;
@@ -752,7 +1294,12 @@ impl Document {
             .unwrap_or("");
         let mut out = Vec::new();
         if let Some(root) = self.root.child("Root").and_then(|r| r.child("Group")) {
-            collect(root, String::new(), recycle, &mut out);
+            let base = if root.value("Name") == PROJECT_ROOT {
+                PROJECT_ROOT.to_owned()
+            } else {
+                String::new()
+            };
+            collect(root, base, recycle, &mut out);
         }
         out
     }
@@ -811,6 +1358,7 @@ impl Document {
         let (name, icon) = match role {
             "root" => (PROJECT_ROOT, 48),
             "info" => (INFO_GROUP, 9),
+            "contact" => (CONTACT_GROUP, 5),
             "account" => (ACCOUNT_GROUP, 48),
             "event" => (EVENT_GROUP, 22),
             "email" => (EMAIL_GROUP, 19),
@@ -843,7 +1391,7 @@ impl Document {
         let group = &mut parent.children[index];
         ensure!(group.meta("ID.Group").is_empty(), "分组已用于其他项目类型");
         ensure!(
-            role != "email"
+            !matches!(role, "email" | "contact")
                 || !group
                     .children
                     .iter()
@@ -867,7 +1415,19 @@ impl Document {
             fingerprint: before,
             deletions: Vec::new(),
             original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
         };
+        doc.original_root_uuid = doc
+            .root
+            .child("Root")
+            .and_then(|root| root.child("Group"))
+            .map(|group| group.value("UUID").to_owned());
+        doc.original_root_name = doc
+            .root
+            .child("Root")
+            .and_then(|root| root.child("Group"))
+            .map(|group| group.value("Name").to_owned());
         doc.original_paths = doc
             .entries()
             .into_iter()
@@ -913,7 +1473,12 @@ impl Document {
             .unwrap_or("");
         let mut result = Vec::new();
         if let Some(group) = self.root.child("Root").and_then(|r| r.child("Group")) {
-            collect(group, "", recycle, &mut result);
+            let base = if group.value("Name") == PROJECT_ROOT {
+                PROJECT_ROOT.to_owned()
+            } else {
+                String::new()
+            };
+            collect(group, &base, recycle, &mut result);
         }
         result
     }
@@ -1016,11 +1581,14 @@ impl Document {
         self.entries()
             .into_iter()
             .filter_map(|(path, e)| {
+                let path = path
+                    .strip_prefix(&format!("{PROJECT_ROOT}/"))
+                    .unwrap_or(&path);
                 if path.contains('/') {
                     return None;
                 }
                 let kind = e.meta("ID.Kind");
-                let owned = matches!(kind, "info" | "account" | "event")
+                let owned = matches!(kind, "info" | "account" | "contact" | "event")
                     || e.meta("ID.PublicNotes") == "true"
                     || !e.meta("ID.Import").is_empty()
                     || e.child("CustomData").is_some_and(|d| {
@@ -1031,7 +1599,7 @@ impl Document {
                 owned.then(|| {
                     (
                         e.value("UUID").to_owned(),
-                        if matches!(kind, "info" | "event") {
+                        if matches!(kind, "info" | "contact" | "event") {
                             kind
                         } else {
                             "account"
@@ -1108,12 +1676,21 @@ impl Document {
                     <= 1,
                 "原附件路径有歧义，原库保留"
             );
-            let bytes = session.run(
-                &vault,
-                "attachment-export",
-                &["--stdout".into(), source.clone(), name.clone(), "-".into()],
-                &[],
-            )?;
+            let mut bytes = None;
+            let parts = source.split('/').collect::<Vec<_>>();
+            for start in 0..parts.len() {
+                let candidate = parts[start..].join("/");
+                if let Ok(value) = session.run(
+                    &vault,
+                    "attachment-export",
+                    &["--stdout".into(), candidate, name.clone(), "-".into()],
+                    &[],
+                ) {
+                    bytes = Some(value);
+                    break;
+                }
+            }
+            let bytes = bytes.context("附件条目路径不存在")?;
             attachment_checks.push((path, name, Sha256::digest(&*bytes).into()));
             if !binary_ids.insert(id.clone()) {
                 continue;
@@ -1147,7 +1724,25 @@ impl Document {
             .map(|m| m.value("RecycleBinUUID"))
             .unwrap_or("")
             .to_owned();
-        omit_history(&mut self.root, &recycle, false);
+        let root_replaced = self
+            .original_root_uuid
+            .as_deref()
+            .filter(|uuid| !uuid.is_empty())
+            .is_some_and(|uuid| {
+                self.root
+                    .child("Root")
+                    .and_then(|root| root.child("Group"))
+                    .is_some_and(|group| group.value("UUID") != uuid)
+            })
+            || self.original_root_name.as_deref().is_some_and(|name| {
+                self.root
+                    .child("Root")
+                    .and_then(|root| root.child("Group"))
+                    .is_some_and(|group| group.value("Name") != name)
+            });
+        if !root_replaced {
+            omit_history(&mut self.root, &recycle, false);
+        }
         let xml = serialize(&self.root)?;
         let (_memory, input) = xml_input(&xml)?;
         let temp = tempfile::Builder::new()
@@ -1162,19 +1757,28 @@ impl Document {
             fingerprint(&staged)? == self.fingerprint,
             "密码库已有新版本，请刷新后重试"
         );
-        let verified = session.merge_xml(
-            &vault,
-            &input,
-            &patch,
-            &staged,
-            &self.deletions,
-            &attachment_checks,
-        )?;
+        let verified = if root_replaced {
+            let rebuilt = temp.path().join("rebuilt.kdbx");
+            let verified = session.rebuild_xml(&vault, &input, &rebuilt, &attachment_checks)?;
+            fs::copy(&rebuilt, &staged)?;
+            verified
+        } else {
+            session.merge_xml(
+                &vault,
+                &input,
+                &patch,
+                &staged,
+                &self.deletions,
+                &attachment_checks,
+            )?
+        };
         let actual = Document {
             root: parse(&verified)?,
             fingerprint: [0; 32],
             deletions: Vec::new(),
             original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
         };
         ensure!(
             actual.entries().len() == self.entries().len(),
@@ -1319,6 +1923,31 @@ pub fn backup(project: &Project, identity: &str) -> Result<PathBuf> {
 mod tests {
     use super::*;
     #[test]
+    fn updates_advance_both_iso_and_kdbx4_timestamps() {
+        let old = chrono::Utc::now() + chrono::Duration::minutes(2);
+        let old = chrono::DateTime::from_timestamp(old.timestamp(), 0).unwrap();
+        for value in [
+            old.to_rfc3339(),
+            STANDARD.encode((old.timestamp() + 62_135_596_800).to_le_bytes()),
+        ] {
+            let mut entry = Node::new("Entry");
+            let mut times = Node::new("Times");
+            times.set("LastModificationTime", &value);
+            times.set("LocationChanged", &value);
+            entry.children.push(times);
+            entry.touch();
+            let changed =
+                parse_time(entry.child("Times").unwrap().value("LastModificationTime")).unwrap();
+            assert_eq!(changed, old + chrono::Duration::seconds(1));
+            entry.relocate().unwrap();
+            let moved = parse_time(entry.child("Times").unwrap().value("LocationChanged")).unwrap();
+            assert!(moved > changed);
+        }
+        assert!(parse_time("invalid").is_none());
+        assert!(parse_time(&STANDARD.encode(i64::MIN.to_le_bytes())).is_none());
+    }
+
+    #[test]
     fn xml_roundtrip_preserves_unknown_data_and_protection() {
         let xml = br#"<KeePassFile><Meta><CustomIcons><Icon><UUID>icon</UUID><Data>YWJj</Data></Icon></CustomIcons></Meta><Root><Group><Name>Root</Name><Entry><UUID>entry</UUID><String><Key>Title</Key><Value>A &amp; B</Value></String><String><Key>Secret</Key><Value ProtectInMemory="True">synthetic</Value></String><History><Entry><UUID>entry</UUID><Tags>old</Tags></Entry></History><Unknown a="b">keep</Unknown></Entry></Group></Root></KeePassFile>"#;
         let mut doc = Document {
@@ -1326,6 +1955,8 @@ mod tests {
             fingerprint: [0; 32],
             deletions: Vec::new(),
             original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
         };
         assert_eq!(doc.entries()[0].0, "A & B");
         let entry = doc.entry_mut("entry").unwrap();
@@ -1337,6 +1968,8 @@ mod tests {
             fingerprint: [0; 32],
             deletions: Vec::new(),
             original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
         };
         let entry = again.entries()[0].1;
         assert_eq!(entry.field_value("Public"), "<value>\n中文");
@@ -1361,6 +1994,8 @@ mod tests {
             fingerprint: [0; 32],
             deletions: Vec::new(),
             original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
         };
         assert_eq!(doc.entries().len(), 1);
         assert_eq!(doc.entries()[0].0, "Accounts/GitHub");
@@ -1368,7 +2003,7 @@ mod tests {
     }
     #[test]
     fn native_project_groups_reuse_uuid_after_rename_and_keep_other_groups() {
-        let mut d=Document{root:parse(b"<KeePassFile><Root><Group><UUID>root</UUID><Group><UUID>work</UUID><Name>Work</Name></Group></Group></Root></KeePassFile>").unwrap(),fingerprint:[0;32],deletions:Vec::new(),original_paths:Default::default()};
+        let mut d=Document{root:parse(b"<KeePassFile><Root><Group><UUID>root</UUID><Group><UUID>work</UUID><Name>Work</Name></Group></Group></Root></KeePassFile>").unwrap(),fingerprint:[0;32],deletions:Vec::new(),original_paths:Default::default(),original_root_uuid:None,original_root_name:None};
         d.add("基础信息", "info", 9).unwrap();
         d.add("GitHub", "account", 1).unwrap();
         d.add("注册", "event", 22).unwrap();
@@ -1430,9 +2065,18 @@ mod tests {
             fingerprint: [0; 32],
             deletions: Vec::new(),
             original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
         };
         let count = doc.organize("alice").unwrap();
         assert!(count > 0);
+        assert_eq!(
+            doc.root
+                .child("Root")
+                .and_then(|root| root.child("Group"))
+                .map(|group| group.value("Name")),
+            Some("ID")
+        );
         let project = doc
             .groups()
             .into_iter()
@@ -1441,14 +2085,95 @@ mod tests {
         assert!(
             doc.groups()
                 .iter()
-                .any(|(path, group)| path == "Passwords" && group.value("UUID") == "passwords")
+                .any(|(path, group)| path == "ID/Passwords" && group.value("UUID") == "passwords")
         );
         assert!(
             doc.groups()
                 .iter()
-                .any(|(path, group)| path == "Personal" && group.value("UUID") == "keep")
+                .any(|(path, group)| path == "ID/Personal" && group.value("UUID") == "keep")
         );
-        assert!(doc.find_path("ID/ID_info/alice").unwrap().is_some());
+        assert!(doc.find_path("ID/ID_info/身份档案").unwrap().is_some());
         assert!(doc.groups().iter().any(|(path, _)| path == "ID/ID_account"));
+        fn has_removed(node: &Node) -> bool {
+            node.name == "Removed" || node.children.iter().any(has_removed)
+        }
+        assert!(!has_removed(&doc.root));
+    }
+
+    #[test]
+    fn initialize_adds_and_localizes_existing_id_presets() {
+        let mut doc = Document {
+            root: parse(
+                br#"<KeePassFile><Root><Group><UUID>root</UUID><Name>Root</Name></Group></Root></KeePassFile>"#,
+            )
+            .unwrap(),
+            fingerprint: [0; 32],
+            deletions: Vec::new(),
+            original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
+        };
+        let count = doc.initialize("alice", "en").unwrap();
+        assert!(count > 0);
+        assert_eq!(doc.initialize("alice", "en").unwrap(), 0);
+        assert_eq!(
+            doc.groups()
+                .iter()
+                .find(|(path, _)| path == "ID")
+                .unwrap()
+                .1
+                .meta("ID.Language"),
+            "en"
+        );
+        assert!(
+            doc.find_path("ID/ID_info/Identity profile")
+                .unwrap()
+                .is_some()
+        );
+        assert!(doc.find_path("ID/ID_info/Education").unwrap().is_some());
+        assert!(
+            doc.find_path("ID/ID_contacts/Phone number · primary")
+                .unwrap()
+                .is_some()
+        );
+        let profile = doc
+            .entries()
+            .into_iter()
+            .find(|(_, entry)| entry.meta("ID.InfoType") == "profile")
+            .unwrap()
+            .1;
+        assert_eq!(profile.field_value("Identity name"), "alice");
+        assert!(profile.field("Document number").is_some());
+        let profile_id = profile.value("UUID").to_owned();
+        doc.entry_mut(&profile_id)
+            .unwrap()
+            .set_field("Name", "Alice", false);
+        doc.entry_mut(&profile_id).unwrap().set_field(
+            "Document number",
+            "synthetic-document",
+            true,
+        );
+        doc.entry_mut(&profile_id)
+            .unwrap()
+            .set_field("Notes", "Keep native notes", false);
+        doc.initialize("alice", "zh-CN").unwrap();
+        {
+            let profile = doc.entry_mut(&profile_id).unwrap();
+            assert_eq!(profile.field_value("姓名"), "Alice");
+            assert_eq!(profile.field_value("证件号码"), "synthetic-document");
+            assert!(protected(profile.field("证件号码").unwrap()));
+            assert_eq!(profile.field_value("Notes"), "Keep native notes");
+        }
+        assert!(doc.find_path("ID/ID_info/身份档案").unwrap().is_some());
+        assert_eq!(doc.initialize("alice", "zh-CN").unwrap(), 0);
+        doc.entry_mut(&profile_id)
+            .unwrap()
+            .set_field("Title", "My custom profile", false);
+        doc.initialize("alice", "en").unwrap();
+        assert!(
+            doc.find_path("ID/ID_info/My custom profile")
+                .unwrap()
+                .is_some()
+        );
     }
 }

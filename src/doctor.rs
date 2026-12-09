@@ -174,6 +174,9 @@ fn inspect(
         let file_name = entry.file_name();
         let name = file_name.to_string_lossy();
         let ty = entry.file_type()?;
+        if !legacy && name == "README.md" && ty.is_file() {
+            continue;
+        }
         if !legacy && ty.is_dir() && valid_name(&name).is_ok() {
             if scope.is_some_and(|s| s != name) {
                 continue;
@@ -451,6 +454,7 @@ mod tests {
             ("alice.kdbx.lock", b"active editor"),
             ("bob.kdbx", b""),
             ("unrelated.txt", b"PRIVATE-UNKNOWN-CONTENT"),
+            ("README.md", b"Project documentation"),
         ] {
             fs::write(project.root.join("identities").join(name), data).unwrap();
         }

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 pub(crate) struct ChatView {
     identity: String,
+    english: bool,
     notice: String,
     transcript: Vec<(String, &'static str)>,
     details: String,
@@ -17,10 +18,19 @@ pub(crate) struct ChatView {
 
 impl ChatView {
     pub fn new(identity: &str) -> Self {
+        let english = ui::english();
         Self {
             identity: identity.into(),
+            english,
             notice: String::new(),
-            transcript: vec![("说出要整理的资料，或请求保存账号、查看密码。\n目录维护：/doctor 检查 · /repair 归档异常副本".into(), "2")],
+            transcript: vec![
+                (if english {
+                    "Describe information to organize, or ask to save an account or view a password.\nDirectory maintenance: /doctor check · /repair archive anomalies"
+                } else {
+                    "说出要整理的资料，或请求保存账号、查看密码。\n目录维护：/doctor 检查 · /repair 归档异常副本"
+                }
+                .into(), "2")
+            ],
             details: String::new(),
             show_details: false,
             offset: 0,
@@ -29,6 +39,10 @@ impl ChatView {
 
     pub fn notice(&mut self, notice: &str) {
         self.notice = notice.into();
+    }
+
+    pub fn refresh_language(&mut self) {
+        self.english = ui::english();
     }
 
     pub fn push(&mut self, text: impl Into<String>, color: &'static str) {
@@ -45,19 +59,41 @@ impl ChatView {
 
     fn frame(&mut self, width: usize, height: usize, footer: &[String]) -> Vec<String> {
         if width < 30 || height < 10 {
-            return vec![ui::clip("请扩大终端，Esc / Ctrl+C 退出", width)];
+            return vec![ui::clip(
+                if self.english {
+                    "Enlarge the terminal; Esc / Ctrl+C quits"
+                } else {
+                    "请扩大终端，Esc / Ctrl+C 退出"
+                },
+                width,
+            )];
         }
         let mut lines = vec![
             ui::color(
-                &ui::clip(&format!("ID  /  AI 助手  /  {}", self.identity), width),
+                &ui::clip(
+                    &format!(
+                        "ID  /  {}  /  {}",
+                        if self.english {
+                            "AI assistant"
+                        } else {
+                            "AI 助手"
+                        },
+                        self.identity
+                    ),
+                    width,
+                ),
                 "1;36",
             ),
             ui::color(
                 &ui::clip(
                     if self.show_details {
-                        "模型详情 · F2 返回对话"
+                        if self.english {
+                            "Model details · F2 return to chat"
+                        } else {
+                            "模型详情 · F2 返回对话"
+                        }
                     } else if self.notice.is_empty() {
-                        "对话"
+                        if self.english { "Chat" } else { "对话" }
                     } else {
                         &self.notice
                     },
@@ -70,7 +106,11 @@ impl ChatView {
         let body: Vec<String> = if self.show_details {
             ui::wrap(
                 if self.details.is_empty() {
-                    "暂无模型详情"
+                    if self.english {
+                        "No model details"
+                    } else {
+                        "暂无模型详情"
+                    }
                 } else {
                     &self.details
                 },
@@ -141,7 +181,14 @@ impl ChatView {
             let mut footer = vec!["─".repeat(width)];
             let mut editor = submitted.clone();
             editor.push(current);
-            let editor = ui::wrap(&format!("你 › {}", editor.join("\n  │ ")), width);
+            let editor = ui::wrap(
+                &format!(
+                    "{} › {}",
+                    if self.english { "You" } else { "你" },
+                    editor.join("\n  │ ")
+                ),
+                width,
+            );
             footer.extend(
                 editor
                     .into_iter()
@@ -151,7 +198,14 @@ impl ChatView {
                     .into_iter()
                     .rev(),
             );
-            footer.push("空行提交  PgUp/PgDn 滚动  F2 模型详情  /lock 锁定  /quit 退出".into());
+            footer.push(
+                if self.english {
+                    "Blank line submits  PgUp/PgDn scroll  F2 model details  /lock lock  /quit quit"
+                } else {
+                    "空行提交  PgUp/PgDn 滚动  F2 模型详情  /lock 锁定  /quit 退出"
+                }
+                .into(),
+            );
             self.draw(&footer)?;
             if let Some(key) = ui::key(Duration::from_millis(200))? {
                 if ui::cancelled(key) {
@@ -217,7 +271,14 @@ impl ChatView {
                     .take(page)
                     .map(|(i, label)| format!("{} {label}", if i == selected { "›" } else { " " })),
             );
-            footer.push("↑↓ 选择  Enter 确认  q 退出  PgUp/PgDn 滚动  F2 模型详情".into());
+            footer.push(
+                if self.english {
+                    "↑↓ Select  Enter Confirm  q Quit  PgUp/PgDn Scroll  F2 Model details"
+                } else {
+                    "↑↓ 选择  Enter 确认  q 退出  PgUp/PgDn 滚动  F2 模型详情"
+                }
+                .into(),
+            );
             self.draw(&footer)?;
             if let Some(key) = ui::key(Duration::from_millis(200))? {
                 if ui::cancelled(key) || key.code == KeyCode::Char('q') {
@@ -239,7 +300,15 @@ impl ChatView {
     pub fn form(&self, title: &str) -> Result<()> {
         ui::draw(&[
             ui::color(
-                &format!("ID  /  AI 助手  /  {}", ui::clean(&self.identity)),
+                &format!(
+                    "ID  /  {}  /  {}",
+                    if self.english {
+                        "AI assistant"
+                    } else {
+                        "AI 助手"
+                    },
+                    ui::clean(&self.identity)
+                ),
                 "1;36",
             ),
             ui::clean(title),
