@@ -4,7 +4,7 @@ use crate::{
     ui,
     vault::Session,
 };
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use crossterm::{event::KeyCode, terminal};
 use std::{collections::BTreeMap, time::Duration};
 use unicode_width::UnicodeWidthStr;
@@ -56,6 +56,7 @@ fn render(
     selected: usize,
     expanded: bool,
     width: usize,
+    english: bool,
 ) -> (Vec<String>, usize) {
     let mut body = Vec::new();
     let mut group = String::new();
@@ -70,9 +71,17 @@ fn render(
             body.push(ui::color(
                 &ui::clip(
                     if row.kind() == "account" {
-                        "  账号                  登录名 / 邮箱              密码        备注"
+                        if english {
+                            "  Account               Login / email              Password    Note"
+                        } else {
+                            "  账号                  登录名 / 邮箱              密码        备注"
+                        }
                     } else {
-                        "  名称                  内容                      备注"
+                        if english {
+                            "  Name                  Content                   Note"
+                        } else {
+                            "  名称                  内容                      备注"
+                        }
                     },
                     width,
                 ),
@@ -88,7 +97,13 @@ fn render(
                     width.saturating_sub(16)
                 ),
                 ui::color(
-                    &row.status,
+                    if english && row.status == "已设置" {
+                        "Set"
+                    } else if english {
+                        "Empty"
+                    } else {
+                        &row.status
+                    },
                     if row.status == "已设置" {
                         "32"
                     } else {
@@ -102,9 +117,18 @@ fn render(
                 format!(
                     "{}  {}  {}  {}",
                     cell(&format!("{} {}", item.glyph(), item.name()), 20),
-                    cell(&item.username(), width.saturating_sub(58).min(48)),
+                    cell(item.username(items), width.saturating_sub(58).min(48)),
                     ui::color(
-                        &cell(&row.status, 10),
+                        &cell(
+                            if english && row.status == "已设置" {
+                                "Set"
+                            } else if english {
+                                "Empty"
+                            } else {
+                                &row.status
+                            },
+                            10,
+                        ),
                         if row.status == "已设置" {
                             "32"
                         } else {
@@ -119,7 +143,11 @@ fn render(
                     cell(&format!("{} {}", item.glyph(), item.key), 20),
                     cell(
                         &if item.category == "info" {
-                            format!("{} 个字段", item.fields.len())
+                            if english {
+                                format!("{} fields", item.fields.len())
+                            } else {
+                                format!("{} 个字段", item.fields.len())
+                            }
                         } else {
                             item.value.clone()
                         },
@@ -136,7 +164,14 @@ fn render(
             body.push(format!("  {content}"));
         }
         if i == selected && expanded {
-            body.push(ui::color("    ┌ 详情", "2"));
+            body.push(ui::color(
+                if english {
+                    "    ┌ Details"
+                } else {
+                    "    ┌ 详情"
+                },
+                "2",
+            ));
             for (label, value) in row.details(items) {
                 body.push(ui::color(
                     &format!("    {}", ui::clip(&label, width.saturating_sub(4))),
@@ -153,7 +188,14 @@ fn render(
         }
     }
     if records.is_empty() {
-        body.push(ui::color("  暂无记录", "2"));
+        body.push(ui::color(
+            if english {
+                "  No records"
+            } else {
+                "  暂无记录"
+            },
+            "2",
+        ));
     }
     (body, position)
 }
@@ -166,12 +208,16 @@ impl Browser {
         items: &[Item],
     ) -> Result<Action> {
         let _terminal = ui::Terminal::new(true)?;
+        let english = ui::english();
         let mut follow = true;
         loop {
             let (w, h) = terminal::size()?;
             let (width, height) = (w as usize, h as usize);
             if width < 30 || height < 12 {
-                ui::draw(&[ui::clip("请扩大终端，q 退出", width)])?;
+                ui::draw(&[ui::clip(
+                    ui::text("请扩大终端，q 退出", "Enlarge the terminal; q quits"),
+                    width,
+                )])?;
             } else {
                 let pages = batches(records, height);
                 self.page = self.page.min(pages.len() - 1);
@@ -179,16 +225,23 @@ impl Browser {
                 self.selected = self.selected.min(current.len().saturating_sub(1));
                 let mut lines = vec![
                     ui::color(
-                        &ui::clip(&format!("ID  /  身份管理  /  {identity}"), width),
+                        &ui::clip(
+                            &format!(
+                                "ID  /  {}  /  {identity}",
+                                ui::text("身份管理", "Identity manager")
+                            ),
+                            width,
+                        ),
                         "1;36",
                     ),
                     String::new(),
                     [
-                        ("all", "全部"),
-                        ("account", "账号"),
-                        ("email", "邮箱"),
-                        ("password", "密码"),
-                        ("info", "个人信息"),
+                        ("all", ui::text("全部", "All")),
+                        ("account", ui::text("账号", "Accounts")),
+                        ("contact", ui::text("联系方式", "Contacts")),
+                        ("email", ui::text("邮箱", "Email")),
+                        ("password", ui::text("密码", "Passwords")),
+                        ("info", ui::text("个人信息", "Profile")),
                     ]
                     .iter()
                     .map(|(key, label)| ui::color(label, if *key == view { "1;36" } else { "2" }))
@@ -196,7 +249,8 @@ impl Browser {
                     .join("   "),
                     String::new(),
                 ];
-                let (body, position) = render(current, items, self.selected, self.expanded, width);
+                let (body, position) =
+                    render(current, items, self.selected, self.expanded, width, english);
                 let available = height - 8;
                 if follow {
                     self.offset = if self.expanded {
@@ -210,19 +264,29 @@ impl Browser {
                 lines.extend(body.into_iter().skip(self.offset).take(available));
                 lines.push(ui::color(
                     &format!(
-                        "第 {}/{} 页 · {} 条",
+                        "{} {}/{} · {} {}",
+                        if english { "Page" } else { "第" },
                         self.page + 1,
                         pages.len(),
-                        records.len()
+                        records.len(),
+                        if english { "records" } else { "条" }
                     ),
                     "2",
                 ));
                 lines.push(ui::color(
                     &ui::clip(
                         if self.expanded {
-                            "↑↓ 选择  ←→ 翻页  PgUp/PgDn 滚动  Enter 收起"
+                            if english {
+                                "↑↓ Select  ←→ Page  PgUp/PgDn Scroll  Enter Collapse"
+                            } else {
+                                "↑↓ 选择  ←→ 翻页  PgUp/PgDn 滚动  Enter 收起"
+                            }
                         } else {
-                            "↑↓ 选择  ←→/PgUp/PgDn 翻页  Enter 展开"
+                            if english {
+                                "↑↓ Select  ←→/PgUp/PgDn Page  Enter Expand"
+                            } else {
+                                "↑↓ 选择  ←→/PgUp/PgDn 翻页  Enter 展开"
+                            }
                         },
                         width,
                     ),
@@ -231,13 +295,27 @@ impl Browser {
                 lines.push(if self.expanded {
                     format!(
                         "{}{}",
-                        ui::color("c 字段  e 修改  o 操作  f 删字段  ", "2"),
-                        ui::color("x 删整条  q 退出", "31")
+                        ui::color(
+                            if english {
+                                "c Fields  g Logins  e Edit  o Actions  f Delete field  "
+                            } else {
+                                "c 字段  g 登录方式  e 修改  o 操作  f 删字段  "
+                            },
+                            "2",
+                        ),
+                        ui::color(
+                            if english { "x Delete entry  q Quit" } else { "x 删整条  q 退出" },
+                            "31",
+                        )
                     )
                 } else {
                     ui::color(
                         &ui::clip(
-                            "1 全部  2 账号  3 邮箱  4 密码  5 信息  n 新增  d 维度  r 刷新  l 锁定  q 退出",
+                            if english {
+                                "1 All  2 Accounts  3 Contacts  4 Email  5 Passwords  6 Profile  n New  d Dimension  r Reload  l Lock  q Quit"
+                            } else {
+                                "1 全部  2 账号  3 联系方式  4 邮箱  5 密码  6 信息  n 新增  d 维度  r 刷新  l 锁定  q 退出"
+                            },
                             width,
                         ),
                         "2",
@@ -253,12 +331,12 @@ impl Browser {
                 self.page = self.page.min(pages.len() - 1);
                 let current = &records[pages[self.page].clone()];
                 match k.code {
-                    KeyCode::Char(c @ '1'..='5') => {
+                    KeyCode::Char(c @ '1'..='6') => {
                         self.page = 0;
                         self.selected = 0;
                         self.expanded = false;
                         return Ok(Action::Filter(
-                            ["all", "account", "email", "password", "info"]
+                            ["all", "account", "contact", "email", "password", "info"]
                                 [(c as u8 - b'1') as usize]
                                 .into(),
                         ));
@@ -271,7 +349,7 @@ impl Browser {
                         self.expanded = !self.expanded;
                         follow = true;
                     }
-                    KeyCode::Char(c @ ('e' | 'o' | 'f' | 'x' | 'c'))
+                    KeyCode::Char(c @ ('e' | 'o' | 'f' | 'x' | 'c' | 'g'))
                         if self.expanded && !current.is_empty() =>
                     {
                         return Ok(Action::Record(pages[self.page].start + self.selected, c));
@@ -330,6 +408,7 @@ pub fn manage(
     mut view: String,
     mut category: String,
     session: &Session,
+    mut focus: Option<String>,
 ) -> Result<()> {
     let _terminal = ui::Terminal::new(true)?;
     let store = Store::open(project, identity, session)?;
@@ -337,6 +416,19 @@ pub fn manage(
     loop {
         let items = store.items(identity)?;
         let records = store::records(&items, &BTreeMap::new(), &view, &category);
+        if let Some(id) = focus.take() {
+            let height = terminal::size()?.1 as usize;
+            if let Some(index) = records.iter().position(|record| record.item.id == id) {
+                let pages = batches(&records, height);
+                browser.page = pages
+                    .iter()
+                    .position(|page| page.contains(&index))
+                    .unwrap_or(0);
+                browser.selected = index - pages[browser.page].start;
+                browser.expanded = true;
+                browser.offset = 0;
+            }
+        }
         let action = browser.choose(identity, &view, &records, &items)?;
         if matches!(action, Action::Exit) {
             return Ok(());
@@ -347,7 +439,10 @@ pub fn manage(
                 Action::Reload => {}
                 Action::Lock => {
                     session.lock();
-                    ui::input("已锁定，回车重新解锁: ")?;
+                    ui::input(ui::text(
+                        "已锁定，回车重新解锁: ",
+                        "Locked; press Enter to unlock: ",
+                    ))?;
                 }
                 Action::Filter(next) => view = next,
                 Action::New => new_record(&store)?,
@@ -362,13 +457,14 @@ pub fn manage(
                         .iter()
                         .map(|c| {
                             if c.is_empty() {
-                                "全部维度".into()
+                                ui::text("全部维度", "All dimensions").into()
                             } else {
                                 store::category_label(c).into()
                             }
                         })
                         .collect::<Vec<_>>();
-                    if let Some(i) = ui::choose("选择维度", &labels)? {
+                    if let Some(i) = ui::choose(ui::text("选择维度", "Select dimension"), &labels)?
+                    {
                         category = categories[i].clone();
                         view = "info".into();
                         browser = Browser::default();
@@ -378,24 +474,33 @@ pub fn manage(
                     let item = &records[index].item;
                     if key == 'o' {
                         let mut choices = vec![
-                            "编辑备注",
-                            "编辑字段",
-                            "添加字段",
-                            "设置密码",
-                            "复制密码",
-                            "修改图标",
-                            "导入附件",
-                            "导出附件",
-                            "删除字段",
-                            "删除整条",
-                            "取用字段",
+                            ui::text("编辑备注", "Edit note"),
+                            ui::text("编辑字段", "Edit field"),
+                            ui::text("添加字段", "Add field"),
+                            ui::text("设置密码", "Set password"),
+                            ui::text("复制密码", "Copy password"),
+                            ui::text("修改图标", "Change icon"),
+                            ui::text("导入附件", "Import attachment"),
+                            ui::text("导出附件", "Export attachment"),
+                            ui::text("删除字段", "Delete field"),
+                            ui::text("删除整条", "Delete entry"),
+                            ui::text("取用字段", "Use field"),
                         ];
+                        let mut keys = vec!['e', 'v', 'a', 'p', 'P', 'i', 't', 's', 'f', 'x', 'c'];
                         if item.category == "account" {
                             choices.push(if item.email {
-                                "邮箱常用属性"
+                                ui::text("邮箱常用属性", "Email fields")
                             } else {
-                                "归为邮箱"
+                                ui::text("归为邮箱", "Mark as email")
                             });
+                            keys.push('m');
+                        }
+                        if matches!(item.category.as_str(), "account" | "contact") {
+                            choices.push(ui::text(
+                                "登录方式 / 关联账号",
+                                "Login methods / linked accounts",
+                            ));
+                            keys.push('g');
                         }
                         let Some(i) = ui::choose(
                             &item.key,
@@ -404,11 +509,22 @@ pub fn manage(
                         else {
                             return Ok(());
                         };
-                        key = ['e', 'v', 'a', 'p', 'P', 'i', 't', 's', 'f', 'x', 'c', 'm'][i];
+                        key = keys[i];
                     }
                     match key {
+                        'g' if matches!(item.category.as_str(), "account" | "contact") => {
+                            if let Some(id) = crate::logins::edit(&store, &item.id)? {
+                                focus = Some(id);
+                                view = "all".into();
+                                category.clear();
+                                browser = Browser::default();
+                            }
+                        }
                         'e' => {
-                            let text = ui::input("新备注（Enter 保留，- 清空）: ")?;
+                            let text = ui::input(ui::text(
+                                "新备注（Enter 保留，- 清空）: ",
+                                "New note (Enter keeps, - clears): ",
+                            ))?;
                             if !text.is_empty() {
                                 store.note(
                                     identity,
@@ -419,21 +535,25 @@ pub fn manage(
                         }
                         'a' => edit_field(&store, item, None)?,
                         'v' => {
-                            let mut keys = if item.category == "account" {
-                                vec!["UserName".to_string(), "URL".into()]
-                            } else {
-                                Vec::new()
-                            };
+                            let mut keys = Vec::new();
+                            if matches!(item.category.as_str(), "account" | "contact") {
+                                keys.push("UserName".to_owned());
+                            }
+                            if item.category == "account" {
+                                keys.push("URL".into());
+                            }
                             keys.extend(item.fields.iter().map(|f| f.name.clone()));
                             let labels = keys
                                 .iter()
                                 .map(|s| match s.as_str() {
-                                    "UserName" => "登录名".into(),
-                                    "URL" => "网址".into(),
+                                    "UserName" => ui::text("登录名", "Username").into(),
+                                    "URL" => ui::text("网址", "URL").into(),
                                     _ => s.clone(),
                                 })
                                 .collect::<Vec<_>>();
-                            if let Some(i) = ui::choose("编辑字段", &labels)? {
+                            if let Some(i) =
+                                ui::choose(ui::text("编辑字段", "Edit field"), &labels)?
+                            {
                                 edit_field(&store, item, Some(&keys[i]))?;
                             }
                         }
@@ -461,17 +581,27 @@ pub fn manage(
                             let choices = store::EMAIL_FIELDS
                                 .iter()
                                 .map(|(name, secret)| {
-                                    format!("{name}{}", if *secret { " · 受保护" } else { "" })
+                                    format!(
+                                        "{name}{}",
+                                        if *secret {
+                                            ui::text(" · 受保护", " · protected")
+                                        } else {
+                                            ""
+                                        }
+                                    )
                                 })
                                 .collect::<Vec<_>>();
-                            if let Some(i) = ui::choose("邮箱常用属性", &choices)? {
+                            if let Some(i) =
+                                ui::choose(ui::text("邮箱常用属性", "Email fields"), &choices)?
+                            {
                                 edit_field(&store, item, Some(store::EMAIL_FIELDS[i].0))?;
                             }
                         }
                         'm' if item.category == "account"
-                            && ui::confirm(
+                            && ui::confirm(ui::text(
                                 "归为邮箱并移入 ID/ID_emails？保留已有密码、字段与附件。",
-                            )? =>
+                                "Move to ID/ID_emails as an email? Existing password, fields, and attachments are kept.",
+                            ))? =>
                         {
                             store.email(&item.id)?
                         }
@@ -480,9 +610,13 @@ pub fn manage(
                                 .iter()
                                 .map(|(i, s)| format!("{} {s}", store::icon(*i)))
                                 .collect::<Vec<_>>();
-                            if let Some(i) =
-                                ui::choose("条目图标（同步 KeePass 标准图标）", &labels)?
-                            {
+                            if let Some(i) = ui::choose(
+                                ui::text(
+                                    "条目图标（同步 KeePass 标准图标）",
+                                    "Entry icon (KeePass standard icons)",
+                                ),
+                                &labels,
+                            )? {
                                 store.icon(&item.id, store::ICONS[i].0)?;
                             }
                         }
@@ -496,16 +630,27 @@ pub fn manage(
                             if !item.note.is_empty() {
                                 keys.push("Notes".into());
                             }
-                            if let Some(i) = ui::choose("删除字段", &keys)?
-                                && ui::confirm(&format!("删除 {} 的 {}？", item.key, keys[i]))?
+                            if let Some(i) =
+                                ui::choose(ui::text("删除字段", "Delete field"), &keys)?
+                                && ui::confirm(&format!(
+                                    "{} {} {} {}?",
+                                    ui::text("删除", "Delete"),
+                                    item.key,
+                                    ui::text("的", "field"),
+                                    keys[i]
+                                ))?
                             {
                                 store.delete_field(identity, &item.id, &keys[i])?;
                             }
                         }
-                        'x' if ui::confirm(&format!(
-                            "删除 {} 及其密码、字段与附件？将保留加密备份。",
-                            item.key
-                        ))? =>
+                        'x' if ui::confirm(&if ui::english() {
+                            format!(
+                                "Delete {} including password, fields, and attachments? An encrypted backup is kept.",
+                                item.key
+                            )
+                        } else {
+                            format!("删除 {} 及其密码、字段与附件？将保留加密备份。", item.key)
+                        })? =>
                         {
                             store.delete(identity, &item.id)?;
                             browser.expanded = false;
@@ -518,14 +663,17 @@ pub fn manage(
         })();
         if let Err(error) = operation {
             eprintln!("{}", ui::color(&ui::clean(&error.to_string()), "31"));
-            let _ = ui::input("回车返回 ");
+            let _ = ui::input(ui::text("回车返回 ", "Press Enter to return "));
         }
     }
 }
 fn use_field(store: &Store, item: &Item) -> Result<()> {
     anyhow::ensure!(
         !item.fields.is_empty(),
-        "此条目没有自定义字段，可在操作菜单添加"
+        ui::text(
+            "此条目没有自定义字段，可在操作菜单添加",
+            "This entry has no custom fields; add one from the actions menu",
+        )
     );
     let choices = item
         .fields
@@ -535,18 +683,25 @@ fn use_field(store: &Store, item: &Item) -> Result<()> {
                 "{}{}",
                 f.name,
                 if f.value.is_none() {
-                    " · 受保护"
+                    ui::text(" · 受保护", " · protected")
                 } else {
                     ""
                 }
             )
         })
         .collect::<Vec<_>>();
-    let Some(index) = ui::choose("选择字段", &choices)? else {
+    let Some(index) = ui::choose(ui::text("选择字段", "Select field"), &choices)? else {
         return Ok(());
     };
     let field = &item.fields[index].name;
-    let Some(action) = ui::choose(field, &["复制字段".into(), "临时查看".into()])? else {
+    let Some(action) = ui::choose(
+        field,
+        &[
+            ui::text("复制字段", "Copy field").into(),
+            ui::text("临时查看", "View temporarily").into(),
+        ],
+    )?
+    else {
         return Ok(());
     };
     crate::clipboard::pass(
@@ -558,43 +713,114 @@ fn use_field(store: &Store, item: &Item) -> Result<()> {
         store.session,
     )
 }
+pub fn account_form(
+    store: &Store,
+    title: &str,
+    preferred_source: Option<&str>,
+) -> Result<Option<String>> {
+    let items = store.items(store.identity)?;
+    ensure!(
+        !items
+            .iter()
+            .any(|item| item.category == "account" && item.key.eq_ignore_ascii_case(title)),
+        ui::text(
+            "已有同名账号，未覆盖，请在管理界面编辑",
+            "Account already exists; edit it in the manager"
+        )
+    );
+    let sources = items
+        .iter()
+        .filter(|item| crate::logins::source_type(item).is_some())
+        .collect::<Vec<_>>();
+    let source = if sources.is_empty() {
+        None
+    } else {
+        let mut choices = vec![ui::text("输入新的登录名", "Enter a new username").into()];
+        choices.extend(sources.iter().map(|item| {
+            format!(
+                "{} · {} · {}",
+                crate::logins::source_type(item).unwrap().label(),
+                item.path,
+                item.value
+            )
+        }));
+        let selected = preferred_source
+            .and_then(|path| sources.iter().position(|item| item.path == path))
+            .map_or(0, |i| i + 1);
+        let Some(i) = ui::choose_from(
+            ui::text("账号登录方式", "Account login method"),
+            &choices,
+            selected,
+        )?
+        else {
+            return Ok(None);
+        };
+        i.checked_sub(1).map(|i| sources[i].id.as_str())
+    };
+    let username = if source.is_none() {
+        let value = ui::input(ui::text(
+            "登录名 / 邮箱 / 手机号: ",
+            "Username / email / phone: ",
+        ))?;
+        if value.trim().is_empty() {
+            return Ok(None);
+        }
+        value
+    } else {
+        String::new()
+    };
+    let note = ui::input(ui::text("备注（可空）: ", "Note (optional): "))?;
+    store
+        .create_account(title, &username, &note, source)
+        .map(Some)
+}
+
 fn new_record(store: &Store) -> Result<()> {
     let Some(kind) = ui::choose(
-        "新增",
+        ui::text("新增", "New"),
         &[
-            "账号".into(),
-            "基础信息字段".into(),
-            "事件".into(),
-            "邮箱".into(),
+            ui::text("账号", "Account").into(),
+            ui::text("联系方式", "Contact").into(),
+            ui::text("基础信息字段", "Profile field").into(),
+            ui::text("事件", "Event").into(),
+            ui::text("邮箱", "Email").into(),
         ],
     )?
     else {
         return Ok(());
     };
     let name = ui::input(if kind == 1 {
-        "字段名称: "
+        ui::text("字段名称: ", "Field name: ")
     } else {
-        "名称: "
+        ui::text("名称: ", "Name: ")
     })?;
     if name.is_empty() {
         return Ok(());
     }
-    if kind == 1 && store::sensitive(&name) {
-        anyhow::bail!("机密请在条目内选择添加字段，使用受保护输入");
+    if kind == 0 {
+        account_form(store, &name, None)?;
+        return Ok(());
     }
-    let value = ui::input(if kind == 3 {
-        "邮箱地址: "
-    } else if kind == 0 {
-        "登录名 / 邮箱 / 手机号: "
+    if kind == 2 && store::sensitive(&name) {
+        anyhow::bail!(ui::text(
+            "机密请在条目内选择添加字段，使用受保护输入",
+            "Add secrets from an entry's protected-field action",
+        ));
+    }
+    let value = ui::input(if kind == 4 {
+        ui::text("邮箱地址: ", "Email address: ")
     } else {
-        "内容: "
+        ui::text("内容: ", "Content: ")
     })?;
-    let note = ui::input("备注: ")?;
+    let note = ui::input(ui::text("备注: ", "Note: "))?;
     match kind {
-        0 => store.create_account(&name, &value, &note)?,
-        3 => store.create_email(&name, &value, &note)?,
-        1 => {
-            let cat = ui::input("维度（例如 id-info / contact / work）: ")?;
+        1 => store.put(store.identity, "contact", &name, &value, &note)?,
+        4 => store.create_email(&name, &value, &note)?,
+        2 => {
+            let cat = ui::input(ui::text(
+                "维度（例如 id-info / contact / work）: ",
+                "Dimension (for example id-info / contact / work): ",
+            ))?;
             store.put(
                 store.identity,
                 if cat.is_empty() { "id-info" } else { &cat },
@@ -610,7 +836,7 @@ fn new_record(store: &Store) -> Result<()> {
 fn edit_field(store: &Store, item: &Item, key: Option<&str>) -> Result<()> {
     let key = match key {
         Some(k) => k.to_string(),
-        None => ui::input("字段名称: ")?,
+        None => ui::input(ui::text("字段名称: ", "Field name: "))?,
     };
     if key.is_empty() {
         return Ok(());
@@ -621,14 +847,23 @@ fn edit_field(store: &Store, item: &Item, key: Option<&str>) -> Result<()> {
                 key.as_str(),
                 "UserName" | "URL" | "Title" | "Password" | "Notes"
             ),
-        "基础信息请使用自定义字段名"
+        ui::text(
+            "基础信息请使用自定义字段名",
+            "Profile entries must use a custom field name",
+        )
     );
     let existing = item.fields.iter().find(|f| f.name == key);
     let protected = store::sensitive(&key) || existing.is_some_and(|f| f.value.is_none());
     let secret = if protected {
         true
     } else {
-        let Some(kind) = ui::choose("字段类型", &["普通文字".into(), "受保护内容".into()])?
+        let Some(kind) = ui::choose(
+            ui::text("字段类型", "Field type"),
+            &[
+                ui::text("普通文字", "Plain text").into(),
+                ui::text("受保护内容", "Protected value").into(),
+            ],
+        )?
         else {
             return Ok(());
         };
@@ -639,14 +874,14 @@ fn edit_field(store: &Store, item: &Item, key: Option<&str>) -> Result<()> {
             &crate::identity::vault(store.project, store.identity)?,
             true,
         )?;
-        Some(ui::secret("字段内容: ")?)
+        Some(ui::secret(ui::text("字段内容: ", "Field value: "))?)
     } else {
         None
     };
     let plain = if secret {
         String::new()
     } else {
-        ui::input("字段内容: ")?
+        ui::input(ui::text("字段内容: ", "Field value: "))?
     };
     let value = match &password {
         Some(p) => std::str::from_utf8(p.bytes())?,
@@ -654,17 +889,23 @@ fn edit_field(store: &Store, item: &Item, key: Option<&str>) -> Result<()> {
     };
     let category = if item.category == "info" {
         ui::input(if existing.is_some() {
-            "维度（Enter 保留，- 清空）: "
+            ui::text(
+                "维度（Enter 保留，- 清空）: ",
+                "Dimension (Enter keeps, - clears): ",
+            )
         } else {
-            "维度: "
+            ui::text("维度: ", "Dimension: ")
         })?
     } else {
         String::new()
     };
     let note = ui::input(if existing.is_some() {
-        "字段备注（Enter 保留，- 清空）: "
+        ui::text(
+            "字段备注（Enter 保留，- 清空）: ",
+            "Field note (Enter keeps, - clears): ",
+        )
     } else {
-        "字段备注: "
+        ui::text("字段备注: ", "Field note: ")
     })?;
     let keep = |input: String, old: &str| {
         if input == "-" {
@@ -690,7 +931,10 @@ pub fn import_attachment(store: &Store, title: &str) -> Result<()> {
         .collect::<Vec<_>>();
     anyhow::ensure!(
         matches.len() == 1,
-        "找不到唯一的账号条目，请先确认完整标题或在管理界面选择"
+        ui::text(
+            "找不到唯一的账号条目，请先确认完整标题或在管理界面选择",
+            "No unique account entry found; confirm the full title or choose it in the manager",
+        )
     );
     attachment(store, &matches[0], true)
 }
@@ -709,13 +953,19 @@ fn attachment(store: &Store, item: &Item, import: bool) -> Result<()> {
     store.session.unlock(&vault, true)?;
     let _lock = kdbx::WriteLock::acquire(store.project, store.identity)?;
     let (operation, args) = if let Some(source) = source {
-        anyhow::ensure!(source.is_file(), "文件不存在");
+        anyhow::ensure!(
+            source.is_file(),
+            ui::text("文件不存在", "File does not exist")
+        );
         let name = source
             .file_name()
             .and_then(|s| s.to_str())
-            .ok_or_else(|| anyhow::anyhow!("文件名无效"))?;
+            .ok_or_else(|| anyhow::anyhow!(ui::text("文件名无效", "Invalid file name")))?;
         if item.attachments.iter().any(|n| n == name)
-            && !ui::confirm("覆盖同名附件？将保留加密备份。")?
+            && !ui::confirm(ui::text(
+                "覆盖同名附件？将保留加密备份。",
+                "Overwrite the attachment? An encrypted backup is kept.",
+            ))?
         {
             return Ok(());
         }
@@ -729,10 +979,14 @@ fn attachment(store: &Store, item: &Item, import: bool) -> Result<()> {
             ],
         )
     } else {
-        let Some(i) = ui::choose("导出附件", &item.attachments)? else {
+        let Some(i) = ui::choose(ui::text("导出附件", "Export attachment"), &item.attachments)?
+        else {
             return Ok(());
         };
-        if !ui::confirm("附件将解密写入项目 exports 目录，继续？")? {
+        if !ui::confirm(ui::text(
+            "附件将解密写入项目 exports 目录，继续？",
+            "The attachment will be decrypted into the project exports directory. Continue?",
+        ))? {
             return Ok(());
         }
         let name = &item.attachments[i];
@@ -780,15 +1034,19 @@ mod tests {
             fingerprint: [0; 32],
             deletions: Vec::new(),
             original_paths: Default::default(),
+            original_root_uuid: None,
+            original_root_name: None,
         };
         let items = store::snapshot(&document);
         let one = store::records(&items, &BTreeMap::new(), "all", "")[0].clone();
         let records = vec![one; 40];
         let pages = batches(&records, 24);
         assert_eq!(pages.iter().map(|r| r.len()).sum::<usize>(), 40);
-        let (body, _) = render(&records[..1], &items, 0, true, 40);
+        let (body, _) = render(&records[..1], &items, 0, true, 40, false);
         assert_eq!(body.iter().filter(|l| l.contains("长备注")).count(), 40);
         let start = body.iter().position(|l| l.contains("┌ 详情")).unwrap();
         assert!(!body[start..].iter().any(|l| l.contains('…')));
+        let (english, _) = render(&records[..1], &items, 0, true, 80, true);
+        assert!(english.iter().any(|line| line.contains("Details")));
     }
 }

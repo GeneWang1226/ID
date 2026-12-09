@@ -84,6 +84,16 @@ pub struct Terminal {
 }
 thread_local! {
     static ALTERNATE_SCREEN: Cell<bool> = const { Cell::new(false) };
+    static ENGLISH: Cell<bool> = const { Cell::new(false) };
+}
+pub fn set_english(value: bool) {
+    ENGLISH.set(value);
+}
+pub fn english() -> bool {
+    ENGLISH.get()
+}
+pub fn text<'a>(zh: &'a str, en: &'a str) -> &'a str {
+    if english() { en } else { zh }
 }
 pub fn is_fullscreen() -> bool {
     ALTERNATE_SCREEN.get()
@@ -174,7 +184,16 @@ pub fn choose_from(title: &str, choices: &[String], selected: usize) -> Result<O
                 text
             });
         }
-        lines.push(color(&clip("↑↓ 选择  Enter 确认  q 返回", w as usize), "2"));
+        lines.push(color(
+            &clip(
+                text(
+                    "↑↓ 选择  Enter 确认  q 返回",
+                    "↑↓ Select  Enter Confirm  q Back",
+                ),
+                w as usize,
+            ),
+            "2",
+        ));
         draw(&lines)?;
         if let Some(k) = key(Duration::from_millis(200))? {
             match k.code {
@@ -195,7 +214,13 @@ pub fn choose_from(title: &str, choices: &[String], selected: usize) -> Result<O
     Ok(choice)
 }
 pub fn confirm(title: &str) -> Result<bool> {
-    Ok(choose(title, &["取消".into(), "确认".into()])? == Some(1))
+    Ok(choose(
+        title,
+        &[
+            text("取消", "Cancel").into(),
+            text("确认", "Confirm").into(),
+        ],
+    )? == Some(1))
 }
 
 pub fn input(prompt: &str) -> Result<String> {

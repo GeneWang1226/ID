@@ -29,6 +29,18 @@ pub struct Terminal {
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
+pub struct Ui {
+    pub language: String,
+}
+impl Default for Ui {
+    fn default() -> Self {
+        Self {
+            language: "zh-CN".into(),
+        }
+    }
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Syncthing {
     pub enabled: bool,
     pub api_url: String,
@@ -53,6 +65,7 @@ pub struct Config {
     pub ai: Ai,
     pub terminal: Terminal,
     pub syncthing: Syncthing,
+    pub ui: Ui,
 }
 
 impl Config {
@@ -77,7 +90,7 @@ impl Config {
             toml::Value::Table(Default::default())
         };
         let replacement = toml::Value::try_from(self)?;
-        for name in ["ai", "terminal", "syncthing"] {
+        for name in ["ai", "terminal", "syncthing", "ui"] {
             let table = value.as_table_mut().context("配置根节点须为表")?;
             let section = table
                 .entry(name)
@@ -177,45 +190,119 @@ pub fn settings(project: &Project) -> Result<()> {
     let mut sync_key = None;
     let mut selected = 0;
     loop {
+        let english = cfg.ui.language == "en";
+        ui::set_english(english);
         let key_set =
             pending.is_some() || read_secret(project, "AI_API_KEY")?.is_some_and(|v| !v.is_empty());
         let toggle = |b| {
             if b {
-                "● 开  ○ 关"
+                if english {
+                    "● On  ○ Off"
+                } else {
+                    "● 开  ○ 关"
+                }
             } else {
-                "○ 开  ● 关"
+                if english {
+                    "○ On  ● Off"
+                } else {
+                    "○ 开  ● 关"
+                }
             }
         };
         let rows = vec![
             format!(
-                "AI API key       {}",
-                if key_set { "已设置" } else { "未设置" }
+                "{}   {}",
+                if english {
+                    "Language"
+                } else {
+                    "语言 / Language"
+                },
+                if cfg.ui.language == "en" {
+                    "English"
+                } else {
+                    "中文"
+                }
             ),
-            format!("AI 接口地址      {}", cfg.ai.base_url),
-            format!("AI 模型          {}", cfg.ai.model),
-            format!("思考模式         {}", toggle(cfg.ai.thinking)),
-            format!("思考预算         {} token", cfg.ai.thinking_budget),
             format!(
-                "明文显示密码 / 字段  {}",
+                "AI API key       {}",
+                if key_set {
+                    if english { "Set" } else { "已设置" }
+                } else if english {
+                    "Not set"
+                } else {
+                    "未设置"
+                }
+            ),
+            format!(
+                "{}      {}",
+                if english {
+                    "AI endpoint"
+                } else {
+                    "AI 接口地址"
+                },
+                cfg.ai.base_url
+            ),
+            format!(
+                "{}          {}",
+                if english { "AI model" } else { "AI 模型" },
+                cfg.ai.model
+            ),
+            format!(
+                "{}         {}",
+                if english { "Reasoning" } else { "思考模式" },
+                toggle(cfg.ai.thinking)
+            ),
+            format!(
+                "{}         {} token",
+                if english {
+                    "Reasoning budget"
+                } else {
+                    "思考预算"
+                },
+                cfg.ai.thinking_budget
+            ),
+            format!(
+                "{}  {}",
+                if english {
+                    "Show plaintext password / field"
+                } else {
+                    "明文显示密码 / 字段"
+                },
                 toggle(cfg.terminal.allow_plaintext)
             ),
-            "保存并退出".into(),
-            "Syncthing 同步交接…".into(),
-            "取消".into(),
+            ui::text("保存并退出", "Save and exit").into(),
+            ui::text("Syncthing 同步交接…", "Syncthing handoff…").into(),
+            ui::text("取消", "Cancel").into(),
         ];
-        let choice = ui::choose_from("ID 设置", &rows, selected)?;
+        let choice = ui::choose_from(ui::text("ID 设置", "ID Settings"), &rows, selected)?;
         if let Some(i) = choice {
             selected = i;
         }
         match choice {
             Some(0) => {
-                let value = ui::secret("新的 AI API key（Enter 保留）: ")?;
+                let choices = ["中文", "English"];
+                if let Some(i) = ui::choose(
+                    ui::text("语言 / Language", "Language"),
+                    &choices.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+                )? {
+                    cfg.ui.language = if i == 1 { "en" } else { "zh-CN" }.into();
+                    ui::set_english(cfg.ui.language == "en");
+                }
+            }
+            Some(1) => {
+                let value = ui::secret(ui::text(
+                    "新的 AI API key（Enter 保留）: ",
+                    "New AI API key (Enter keeps current): ",
+                ))?;
                 if !value.is_empty() {
                     pending = Some(value);
                 }
             }
-            Some(1) => {
-                let v = ui::input("AI 接口地址（Enter 保留）: ")?;
+            Some(2) => {
+                let v = ui::input(ui::text(
+                    "AI 接口地址（Enter 保留）: ",
+                    "AI endpoint (Enter keeps current): ",
+                ))?;
                 if !v.is_empty() {
                     let url = reqwest::Url::parse(&v).context("接口地址无效")?;
                     ensure!(
@@ -227,23 +314,29 @@ pub fn settings(project: &Project) -> Result<()> {
                     cfg.ai.base_url = v;
                 }
             }
-            Some(2) => {
-                let v = ui::input("AI 模型（Enter 保留）: ")?;
+            Some(3) => {
+                let v = ui::input(ui::text(
+                    "AI 模型（Enter 保留）: ",
+                    "AI model (Enter keeps current): ",
+                ))?;
                 if !v.is_empty() {
                     cfg.ai.model = v;
                 }
             }
-            Some(3) => cfg.ai.thinking = !cfg.ai.thinking,
-            Some(4) => {
-                let v = ui::input("思考预算（Enter 保留）: ")?;
+            Some(4) => cfg.ai.thinking = !cfg.ai.thinking,
+            Some(5) => {
+                let v = ui::input(ui::text(
+                    "思考预算（Enter 保留）: ",
+                    "Reasoning budget (Enter keeps current): ",
+                ))?;
                 if !v.is_empty() {
                     let budget = v.parse::<u32>().context("思考预算须为正整数")?;
                     ensure!(budget > 0, "思考预算须为正整数");
                     cfg.ai.thinking_budget = budget;
                 }
             }
-            Some(5) => cfg.terminal.allow_plaintext = !cfg.terminal.allow_plaintext,
-            Some(6) => {
+            Some(6) => cfg.terminal.allow_plaintext = !cfg.terminal.allow_plaintext,
+            Some(7) => {
                 if let Some(v) = pending {
                     update_secret(project, "AI_API_KEY", &v)?;
                 }
@@ -252,19 +345,22 @@ pub fn settings(project: &Project) -> Result<()> {
                 }
                 cfg.save(project)?;
                 drop(terminal);
-                println!("设置已保存。");
+                println!("{}", ui::text("设置已保存。", "Settings saved."));
                 return Ok(());
             }
-            Some(7) => {
+            Some(8) => {
                 if let Err(error) =
                     crate::syncthing::settings(project, &mut cfg.syncthing, &mut sync_key)
                 {
-                    ui::choose(&error.to_string(), &["返回设置".into()])?;
+                    ui::choose(
+                        &error.to_string(),
+                        &[ui::text("返回设置", "Back to settings").into()],
+                    )?;
                 }
             }
             _ => {
                 drop(terminal);
-                println!("已取消。");
+                println!("{}", ui::text("已取消。", "Cancelled."));
                 return Ok(());
             }
         }
@@ -295,9 +391,12 @@ mod tests {
         fs::write(dir.path().join("config/config.toml"), "[extra]\nkeep=42\n").unwrap();
         let mut c = Config::load(&p).unwrap();
         assert!(!c.terminal.allow_plaintext);
+        assert_eq!(c.ui.language, "zh-CN");
+        c.ui.language = "en".into();
         c.terminal.allow_plaintext = true;
         c.save(&p).unwrap();
         assert!(Config::plaintext_allowed(&p));
+        assert_eq!(Config::load(&p).unwrap().ui.language, "en");
         assert!(
             fs::read_to_string(dir.path().join("config/config.toml"))
                 .unwrap()
